@@ -1,5 +1,7 @@
 """
 ReminderWindow — 全屏沉浸式休息与自省界面。
+v2.0 美化版：赛博朋克 × 玻璃拟态 × 动态光效
+
 布局理念：视频全屏居中为背景层，人生游戏(左上)+健康指标(右上)半透明悬浮叠加，
 底部居中环形倒计时 + 反思问题卡片，整体赛博朋克氛围。
 """
@@ -9,8 +11,13 @@ import time
 import os
 from datetime import date
 
-from theme import _C, _F
-from components import _make_button, _accent_bar, _CircleTimer
+from theme import _C, _F, _S
+from components import (
+    _make_button, _accent_bar, _CircleTimer,
+    GlassCard, create_glass_button, create_icon_button,
+    create_glow_line, create_corner_accent,
+    create_cyber_entry, Badge
+)
 from config_manager import load_health_data, save_health_data
 from ui_left import LeftTipPanel
 from ui_right import RightHealthPanel
@@ -41,6 +48,7 @@ class ReminderWindow:
         self._total_duration = duration_seconds
         self.health_panel = None
         self.video_player = None
+        self._animation_job = None
 
     def show(self):
         try:
@@ -56,58 +64,166 @@ class ReminderWindow:
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 1.0)
         self.root.attributes("-fullscreen", True)
-        self.root.configure(bg="#080c14")
+        self.root.configure(bg=_C.BG_VOID)
 
-        # ── 顶部极简装饰线 ──────────────────────────────────────────────────────
-        _accent_bar(self.root, _C.AMBER, height=3)
+        # ── 背景层（固定在底层）────────────────────────────────────────────────
+        bg_frame = tk.Frame(self.root, bg=_C.BG_VOID)
+        bg_frame.place(x=0, y=0, relwidth=1, relheight=1)
 
-        # ── 全屏主容器 ─────────────────────────────────────────────────────────
-        self.main_container = tk.Frame(self.root, bg="#080c14", padx=60, pady=32)
+        # 绘制网格背景效果
+        self._draw_grid_pattern(bg_frame)
+
+        # ── 顶层内容容器（正常 pack）───────────────────────────────────────────
+        self.main_container = tk.Frame(self.root, bg=_C.BG_VOID, padx=60, pady=40)
         self.main_container.pack(fill=tk.BOTH, expand=True)
 
-        # ── 顶部居中大标题 ─────────────────────────────────────────────────────
-        self.lbl_msg = tk.Label(
-            self.main_container,
-            text=self.message,
-            font=_F.HERO,
-            fg=_C.FG,
-            bg="#080c14",
-            wraplength=1200,
-        )
-        self.lbl_msg.pack(pady=(40, 40))
+        # ── 顶部极光装饰条 ──────────────────────────────────────────────────────
+        _accent_bar(self.main_container, _C.AMBER, height=4)
+
+        # ── 主标题 ──────────────────────────────────────────────────────────────
+        self._build_main_title()
 
         # ── 操作按钮行 ─────────────────────────────────────────────────────────
-        self.frame_btns = tk.Frame(self.main_container, bg="#080c14")
-        self.frame_btns.pack(pady=16)
+        self._build_action_buttons()
 
-        self.btn_rest = _make_button(
-            self.frame_btns, "🧘  立即进入休息模式",
-            self._handle_start_rest,
-            bg=_C.GREEN_DEEP, hover_bg=_C.GREEN,
-            padx=48, pady=16,
-        )
-        self.btn_rest.pack(side=tk.LEFT, padx=24)
-
-        self.btn_snooze = _make_button(
-            self.frame_btns, "⏰  稍后 (5分钟)",
-            self._handle_snooze,
-            bg=_C.AMBER_DEEP, hover_bg=_C.AMBER,
-            padx=48, pady=16,
-        )
-        self.btn_snooze.pack(side=tk.LEFT, padx=24)
-
-        self.btn_hide = _make_button(
-            self.main_container, "暂时隐藏 15 秒 [Esc]",
-            self._handle_hide,
-            bg="#1e293b", hover_bg="#283548",
-            fg=_C.FG_DIM, font=_F.BTN_SM,
-            padx=24, pady=10,
-        )
-        self.btn_hide.pack(pady=(40, 0))
+        # ── 底部隐藏提示 ────────────────────────────────────────────────────────
+        self._build_hide_hint()
 
         self.root.bind("<Escape>", lambda e: self._handle_hide())
         self.root.lift()
         self.root.focus_force()
+
+    def _draw_grid_pattern(self, parent):
+        """绘制赛博朋克网格背景"""
+        w, h = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+        # 创建网格画布
+        grid = tk.Canvas(parent, bg=_C.BG_VOID, highlightthickness=0)
+        grid.place(x=0, y=0, relwidth=1, relheight=1)
+
+        # 网格线
+        grid_color = _C.BORDER
+        spacing = 60
+        for x in range(0, w, spacing):
+            grid.create_line(x, 0, x, h, fill=grid_color, width=0.5)
+        for y in range(0, h, spacing):
+            grid.create_line(0, y, w, y, fill=grid_color, width=0.5)
+
+        # 装饰光斑
+        spots = [
+            (int(w * 0.1), int(h * 0.15), _C.CYAN, 150),
+            (int(w * 0.85), int(h * 0.75), _C.PURPLE, 120),
+            (int(w * 0.5), int(h * 0.1), _C.BLUE, 100),
+        ]
+        for x, y, color, radius in spots:
+            grid.create_oval(x - radius, y - radius, x + radius, y + radius,
+                           fill=color, outline="")
+
+    def _build_main_title(self):
+        """构建主标题区域"""
+        title_frame = tk.Frame(self.main_container, bg=_C.BG_VOID)
+        title_frame.pack(pady=(50, 30))
+
+        # 主标题
+        self.lbl_msg = tk.Label(
+            title_frame,
+            text=self.message,
+            font=_F.HERO,
+            fg=_C.FG,
+            bg=_C.BG_VOID,
+            wraplength=1200,
+        )
+        self.lbl_msg.pack()
+
+        # 副标题装饰线
+        line_frame = tk.Frame(title_frame, bg=_C.BG_VOID)
+        line_frame.pack(pady=(16, 0))
+
+        tk.Frame(line_frame, bg=_C.CYAN, width=60, height=2).pack(side=tk.LEFT)
+        tk.Frame(line_frame, bg=_C.BG_VOID, width=20).pack(side=tk.LEFT)
+        tk.Label(line_frame, text="久坐健康助手", font=_F.SMALL,
+                 fg=_C.FG_DIM, bg=_C.BG_VOID).pack(side=tk.LEFT)
+        tk.Frame(line_frame, bg=_C.BG_VOID, width=20).pack(side=tk.LEFT)
+        tk.Frame(line_frame, bg=_C.AMBER, width=60, height=2).pack(side=tk.LEFT)
+
+    def _build_action_buttons(self):
+        """构建操作按钮组"""
+        self.frame_btns = tk.Frame(self.main_container, bg=_C.BG_VOID)
+        self.frame_btns.pack(pady=20)
+
+        # 玻璃拟态主按钮：立即进入休息
+        rest_container = tk.Frame(self.frame_btns, bg=_C.GREEN, padx=3, pady=3)
+        rest_container.pack(side=tk.LEFT, padx=20)
+        self.btn_rest = tk.Button(
+            rest_container,
+            text="🧘  立即进入休息模式",
+            command=self._handle_start_rest,
+            font=_F.BTN,
+            bg=_C.BG_SURFACE,
+            fg=_C.GREEN,
+            activebackground=_C.BG_HOVER,
+            activeforeground=_C.FG,
+            relief="flat", bd=0,
+            padx=40, pady=16,
+            cursor="hand2",
+        )
+        self.btn_rest.pack()
+
+        # 悬停效果
+        def on_rest_enter(e):
+            self.btn_rest.config(bg=_C.BG_HOVER, fg=_C.GREEN_BRIGHT)
+            rest_container.config(bg=_C.GREEN_BRIGHT)
+        def on_rest_leave(e):
+            self.btn_rest.config(bg=_C.BG_SURFACE, fg=_C.GREEN)
+            rest_container.config(bg=_C.GREEN)
+
+        self.btn_rest.bind("<Enter>", on_rest_enter)
+        self.btn_rest.bind("<Leave>", on_rest_leave)
+
+        # 玻璃拟态次按钮：稍后提醒
+        snooze_container = tk.Frame(self.frame_btns, bg=_C.AMBER, padx=3, pady=3)
+        snooze_container.pack(side=tk.LEFT, padx=20)
+        self.btn_snooze = tk.Button(
+            snooze_container,
+            text="⏰  稍后提醒",
+            command=self._handle_snooze,
+            font=_F.BTN,
+            bg=_C.BG_SURFACE,
+            fg=_C.AMBER,
+            activebackground=_C.BG_HOVER,
+            activeforeground=_C.FG,
+            relief="flat", bd=0,
+            padx=40, pady=16,
+            cursor="hand2",
+        )
+        self.btn_snooze.pack()
+
+        def on_snooze_enter(e):
+            self.btn_snooze.config(bg=_C.BG_HOVER, fg=_C.AMBER_BRIGHT)
+            snooze_container.config(bg=_C.AMBER_BRIGHT)
+        def on_snooze_leave(e):
+            self.btn_snooze.config(bg=_C.BG_SURFACE, fg=_C.AMBER)
+            snooze_container.config(bg=_C.AMBER)
+
+        self.btn_snooze.bind("<Enter>", on_snooze_enter)
+        self.btn_snooze.bind("<Leave>", on_snooze_leave)
+
+    def _build_hide_hint(self):
+        """底部隐藏提示"""
+        self.btn_hide = tk.Label(
+            self.main_container,
+            text="按 [Esc] 暂时隐藏 15 秒",
+            font=_F.SMALL,
+            fg=_C.FG_MUTED,
+            bg=_C.BG_VOID,
+            cursor="hand2",
+        )
+        self.btn_hide.pack(pady=(30, 0))
+
+        def on_hide_click(e):
+            self._handle_hide()
+
+        self.btn_hide.bind("<Button-1>", on_hide_click)
 
     # ── 健康数据提前提交 ───────────────────────────────────────────────────────
 
@@ -151,112 +267,164 @@ class ReminderWindow:
         self._save_health_data()
 
         # 隐藏初始 UI，进入沉浸式休息界面
+        self._fade_out_widgets()
+        self.root.after(200, self._build_rest_view)
+
+    def _fade_out_widgets(self):
+        """淡出初始 UI"""
         self.frame_btns.pack_forget()
         self.btn_hide.pack_forget()
-        self.lbl_msg.pack_forget()
-
-        self._build_rest_view()
 
     def _build_rest_view(self):
         """构建休息视图：顶部大字自省问题 + 左(人生游戏) 中(视频) 右(健康) + 底部倒计时"""
-        mc = self.main_container
+        # 清空主容器
+        for widget in self.main_container.pack_slaves():
+            widget.pack_forget()
 
-        # 隐藏原有内容
-        self.lbl_msg.pack_forget()
-        self.frame_btns.pack_forget()
-        self.btn_hide.pack_forget()
+        # 重新配置主容器
+        self.main_container.configure(bg=_C.BG_VOID, padx=40, pady=24)
 
-        # 隐藏顶部装饰线（高度很小的 Frame）
-        for w in mc.winfo_children():
-            if isinstance(w, tk.Frame) and w.winfo_reqheight() <= 5:
-                w.pack_forget()
+        # ── 顶部：标题 + 自省问题卡片 ────────────────────────────────────────
+        self._build_top_section()
 
-        # ── 顶部：标题 + 大字自省问题 ──────────────────────────────────────────
-        top_frame = tk.Frame(mc, bg="#080c14")
-        top_frame.pack(fill=tk.X, pady=(0, 16))
+        # ── 中间：左(人生游戏) + 中(视频) + 右(健康) ───────────────────────
+        self._build_middle_section()
+
+        # ── 底部：环形倒计时 ────────────────────────────────────────────────
+        self._build_bottom_section()
+
+    def _build_top_section(self):
+        """顶部区域：标题 + 问题卡片"""
+        # 标题行
+        title_bar = tk.Frame(self.main_container, bg=_C.BG_VOID)
+        title_bar.pack(fill=tk.X, pady=(0, 16))
 
         tk.Label(
-            top_frame,
-            text="REST & REFLECT · 休息与自省",
-            font=("Segoe UI", 16, "bold"),
-            fg="#06b6d4",
-            bg="#080c14",
-        ).pack(pady=(0, 12))
+            title_bar,
+            text="REST & REFLECT",
+            font=_F.EN_TITLE,
+            fg=_C.CYAN,
+            bg=_C.BG_VOID,
+        ).pack(side=tk.LEFT)
 
-        # 自省问题卡片（大字、顶部、醒目）
+        tk.Label(
+            title_bar,
+            text="休息与自省",
+            font=_F.H3,
+            fg=_C.FG_DIM,
+            bg=_C.BG_VOID,
+        ).pack(side=tk.LEFT, padx=(16, 0))
+
+        # 分隔线
+        sep = tk.Frame(title_bar, bg=_C.BORDER)
+        sep.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=20)
+
+        # 自省问题卡片
         if self.question:
-            q_card = tk.Frame(
-                top_frame,
-                bg="#172033",
-                padx=40,
-                pady=24,
-            )
-            q_card.pack(fill=tk.X, padx=120)
+            self._build_question_card()
 
-            # 左侧蓝色竖条
-            tk.Frame(q_card, bg="#3b82f6", width=4).pack(side=tk.LEFT, fill=tk.Y, padx=(0, 24))
+    def _build_question_card(self):
+        """自省问题卡片"""
+        # 外层发光边框
+        q_outer = tk.Frame(self.main_container, bg=_C.BLUE, padx=2, pady=2)
+        q_outer.pack(fill=tk.X, pady=(0, 16))
 
-            q_inner = tk.Frame(q_card, bg="#172033")
-            q_inner.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # 主卡片
+        q_card = tk.Frame(q_outer, bg=_C.BG_SURFACE, padx=32, pady=20)
+        q_card.pack(fill=tk.X)
 
+        # 左侧装饰条
+        left_bar = tk.Frame(q_card, bg=_C.BLUE, width=4)
+        left_bar.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 24))
+
+        # 内容
+        q_inner = tk.Frame(q_card, bg=_C.BG_SURFACE)
+        q_inner.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # 标签
+        tk.Label(
+            q_inner,
+            text="💭 深度思考",
+            font=_F.SMALL,
+            fg=_C.AMBER,
+            bg=_C.BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 8))
+
+        # 英文问题
+        en_text = self.question.get("en", "")
+        if en_text:
             tk.Label(
                 q_inner,
-                text="💭 深度思考",
-                font=_F.SMALL,
+                text=en_text,
+                font=("Segoe UI", 22, "bold italic"),
+                fg=_C.FG,
+                bg=_C.BG_SURFACE,
+                wraplength=1000,
+                justify="left",
+            ).pack(anchor="w")
+
+        # 中文问题
+        zh_text = self.question.get("zh", "")
+        if zh_text:
+            tk.Label(
+                q_inner,
+                text=zh_text,
+                font=("Microsoft YaHei UI", 18, "bold"),
                 fg=_C.AMBER,
-                bg="#172033",
-            ).pack(anchor="w", pady=(0, 10))
+                bg=_C.BG_SURFACE,
+                wraplength=1000,
+                justify="left",
+            ).pack(anchor="w", pady=(8, 0))
 
-            # 英文问题 — 大字 22pt
-            en_text = self.question.get("en", "")
-            if en_text:
-                tk.Label(
-                    q_inner,
-                    text=en_text,
-                    font=("Segoe UI", 22, "bold italic"),
-                    fg=_C.FG,
-                    bg="#172033",
-                    wraplength=1000,
-                    justify="left",
-                ).pack(anchor="w")
-
-            # 中文问题 — 大字 20pt
-            zh_text = self.question.get("zh", "")
-            if zh_text:
-                tk.Label(
-                    q_inner,
-                    text=zh_text,
-                    font=("Microsoft YaHei UI", 20, "bold"),
-                    fg=_C.AMBER_LIGHT,
-                    bg="#172033",
-                    wraplength=1000,
-                    justify="left",
-                ).pack(anchor="w", pady=(10, 0))
-
-        # ── 中间：左(人生游戏) + 中(视频) + 右(健康) ──────────────────────────
-        middle_frame = tk.Frame(mc, bg="#080c14")
-        middle_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+    def _build_middle_section(self):
+        """中间区域：三栏布局"""
+        middle_frame = tk.Frame(self.main_container, bg=_C.BG_VOID)
+        middle_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 16))
 
         middle_frame.grid_columnconfigure(0, weight=1)  # left
         middle_frame.grid_columnconfigure(1, weight=3)  # center (video)
         middle_frame.grid_columnconfigure(2, weight=1)  # right
         middle_frame.grid_rowconfigure(0, weight=1)
 
-        # 左面板：人生游戏
-        left_panel = tk.Frame(middle_frame, bg="#172033")
-        left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=8)
+        # ── 左面板：人生游戏 ───────────────────────────────────────────────
+        self._build_life_game_panel(middle_frame)
+
+        # ── 中间：视频播放器 ───────────────────────────────────────────────
+        self._build_video_section(middle_frame)
+
+        # ── 右面板：健康指标 ────────────────────────────────────────────────
+        self._build_health_panel(middle_frame)
+
+    def _build_life_game_panel(self, parent):
+        """人生游戏面板"""
+        # 外层辉光
+        panel_outer = tk.Frame(parent, bg=_C.AMBER, padx=2, pady=2)
+        panel_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=8)
+
+        # 主体
+        left_panel = tk.Frame(panel_outer, bg=_C.BG_SURFACE, padx=24, pady=20)
+        left_panel.pack(fill=tk.BOTH, expand=True)
+
+        # 标题
         tk.Label(
-            left_panel, text="🎮 人生游戏",
-            font=_F.H3, fg=_C.AMBER, bg="#172033",
-        ).pack(anchor="w", padx=16, pady=(12, 8))
+            left_panel, text="🎮 人生游戏系统",
+            font=_F.H2, fg=_C.AMBER, bg=_C.BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 16))
+
         self._fill_life_game(left_panel)
 
-        # 中间：视频播放器
-        video_frame = tk.Frame(middle_frame, bg="#000000")
+    def _build_video_section(self, parent):
+        """视频播放器区域"""
+        video_frame = tk.Frame(parent, bg=_C.BG_VOID)
         video_frame.grid(row=0, column=1, sticky="nsew", pady=8)
+
         if self.video_path and os.path.exists(self.video_path):
+            # 视频容器
+            video_container = tk.Frame(video_frame, bg="#000000", padx=2, pady=2)
+            video_container.pack(fill=tk.BOTH, expand=True, padx=8)
+
             self.video_player = VideoPlayer(
-                video_frame,
+                video_container,
                 video_path=self.video_path,
                 on_end=self._on_video_end,
             )
@@ -264,24 +432,42 @@ class ReminderWindow:
             self.video_player.play()
             logging.info(f"Embedded video player started: {self.video_path}")
 
-        # 右面板：健康指标
-        right_panel = tk.Frame(middle_frame, bg="#172033")
-        right_panel.grid(row=0, column=2, sticky="nsew", padx=(8, 0), pady=8)
+    def _build_health_panel(self, parent):
+        """健康指标面板"""
+        # 外层辉光
+        panel_outer = tk.Frame(parent, bg=_C.CYAN, padx=2, pady=2)
+        panel_outer.grid(row=0, column=2, sticky="nsew", padx=(8, 0), pady=8)
+
+        # 主体
+        right_panel = tk.Frame(panel_outer, bg=_C.BG_SURFACE, padx=24, pady=20)
+        right_panel.pack(fill=tk.BOTH, expand=True)
+
+        # 标题
         tk.Label(
             right_panel, text="📊 身体健康",
-            font=_F.H3, fg=_C.CYAN, bg="#172033",
-        ).pack(anchor="w", padx=16, pady=(12, 8))
+            font=_F.H2, fg=_C.CYAN, bg=_C.BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 16))
+
         self._build_health_inputs(right_panel)
 
-        # ── 底部：环形倒计时 ──────────────────────────────────────────────────
+    def _build_bottom_section(self):
+        """底部区域：环形计时器"""
         if self.duration_seconds > 0:
-            timer_wrapper = tk.Frame(mc, bg="#080c14")
-            timer_wrapper.pack(pady=(0, 8))
+            timer_wrapper = tk.Frame(self.main_container, bg=_C.BG_VOID)
+            timer_wrapper.pack(pady=(0, 16))
+
+            # 辉光效果
+            glow_frame = tk.Frame(timer_wrapper, bg=_C.CYAN, padx=4, pady=4)
+            glow_frame.pack()
+
+            timer_bg = tk.Frame(glow_frame, bg=_C.BG_VOID)
+            timer_bg.pack()
+
             self._circle_timer = _CircleTimer(
-                timer_wrapper,
-                size=140,
-                line_w=4,
-                bg="#080c14",
+                timer_bg,
+                size=160,
+                line_w=6,
+                bg=_C.BG_VOID,
             )
             self._circle_timer.pack()
 
@@ -304,35 +490,41 @@ class ReminderWindow:
             ]
 
             for icon, label, text in items:
-                row = tk.Frame(parent, bg="#172033")
-                row.pack(fill=tk.X, pady=6)
+                row = tk.Frame(parent, bg=_C.BG_SURFACE)
+                row.pack(fill=tk.X, pady=8)
+
                 tk.Label(
                     row,
                     text=f"{icon} {label}",
                     font=_F.SMALL,
                     fg=_C.FG_DIM,
-                    bg="#172033",
+                    bg=_C.BG_SURFACE,
                 ).pack(anchor="w")
+
+                display_text = text[:50] + ("..." if len(text) > 50 else "")
                 tk.Label(
                     row,
-                    text=text[:60] + ("..." if len(text) > 60 else ""),
+                    text=display_text,
                     font=_F.BODY,
                     fg=_C.FG,
-                    bg="#172033",
-                    wraplength=280,
+                    bg=_C.BG_SURFACE,
+                    wraplength=300,
                     justify="left",
                 ).pack(anchor="w", pady=(2, 0))
 
-            # 金句
+            # 金句卡片
+            quote_frame = tk.Frame(parent, bg=_C.BG_OVERLAY, padx=12, pady=10)
+            quote_frame.pack(anchor="w", pady=(16, 0), fill=tk.X)
+
             tk.Label(
-                parent,
+                quote_frame,
                 text=f"「 {quote['zh']} 」",
-                font=("Segoe UI", 11, "italic"),
+                font=_F.EN_QUOTE,
                 fg=_C.AMBER,
-                bg="#172033",
-                wraplength=300,
+                bg=_C.BG_OVERLAY,
+                wraplength=280,
                 justify="left",
-            ).pack(anchor="w", pady=(10, 0))
+            ).pack(anchor="w")
 
         except Exception as e:
             logging.error(f"Failed to load life game: {e}")
@@ -341,7 +533,7 @@ class ReminderWindow:
                 text="人生游戏数据加载失败",
                 font=_F.BODY,
                 fg=_C.FG_MUTED,
-                bg="#172033",
+                bg=_C.BG_SURFACE,
             ).pack(anchor="w")
 
     def _build_health_inputs(self, parent):
@@ -371,28 +563,58 @@ class ReminderWindow:
 
             self._health_entries = {}
             for label, key, default in fields:
-                row = tk.Frame(parent, bg="#172033")
-                row.pack(fill=tk.X, pady=4)
+                row = tk.Frame(parent, bg=_C.BG_SURFACE)
+                row.pack(fill=tk.X, pady=8)
+
                 tk.Label(
                     row, text=label,
-                    font=_F.SMALL,
+                    font=_F.BODY,
                     fg=_C.FG_DIM,
-                    bg="#172033",
+                    bg=_C.BG_SURFACE,
                     width=8,
                     anchor="w",
                 ).pack(side=tk.LEFT)
+
+                # 赛博朋克输入框
+                entry_frame = tk.Frame(row, bg=_C.CYAN, padx=1, pady=1)
+                entry_frame.pack(side=tk.LEFT, padx=(8, 0))
+
                 ent = tk.Entry(
-                    row, font=_F.MONO, width=7,
-                    bg="#1e293b", fg=_C.GREEN,
+                    entry_frame,
+                    font=_F.MONO,
+                    width=7,
+                    bg=_C.BG_OVERLAY,
+                    fg=_C.GREEN,
                     insertbackground=_C.FG,
-                    relief="flat", justify="center",
-                    bd=0, highlightthickness=1,
-                    highlightbackground="#2a3650",
-                    highlightcolor=_C.CYAN,
+                    relief="flat",
+                    justify="center",
+                    bd=0,
                 )
                 ent.insert(0, str(default))
-                ent.pack(side=tk.LEFT, padx=(4, 0))
+                ent.pack()
+
+                def on_entry_focus(e, f=entry_frame, e_=ent):
+                    f.config(bg=_C.CYAN_BRIGHT)
+                    e_.config(fg=_C.GREEN_BRIGHT)
+
+                def on_entry_blur(e, f=entry_frame, e_=ent):
+                    f.config(bg=_C.CYAN)
+                    e_.config(fg=_C.GREEN)
+
+                ent.bind("<FocusIn>", on_entry_focus)
+                ent.bind("<FocusOut>", on_entry_blur)
+
                 self._health_entries[key] = ent
+
+            # 提示文字
+            tk.Label(
+                parent,
+                text="💡 每次休息记录的数据都会被平滑存储",
+                font=_F.SMALL,
+                fg=_C.FG_MUTED,
+                bg=_C.BG_SURFACE,
+                wraplength=300,
+            ).pack(side=tk.BOTTOM, pady=(20, 0))
 
         except Exception as e:
             logging.error(f"Failed to build health inputs: {e}")
@@ -409,7 +631,8 @@ class ReminderWindow:
                 self.force_close()
             return
         if self._circle_timer:
-            self._circle_timer.update(remaining, self._total_duration)
+            color_mode = "rest" if "rest" in self.mode_name.lower() else "work"
+            self._circle_timer.update(remaining, self._total_duration, color_mode=color_mode)
         self._cancel_timer("timer_id")
         self.timer_id = self.root.after(1000, lambda: self._start_countdown(remaining - 1))
 
@@ -420,41 +643,91 @@ class ReminderWindow:
             self.force_close()
             return
 
-        # 清空底部内容，替换为输入框
-        for w in self.main_container.pack_slaves():
-            if hasattr(w, 'winfo_children'):
-                for c in w.pack_slaves():
-                    c.destroy()
+        # 清空内容
+        for widget in self.main_container.pack_slaves():
+            widget.destroy()
 
-        self.lbl_msg.config(text="休息结束！请写下你的思考 ✍️", font=_F.H1, fg=_C.GREEN)
-        self.lbl_msg.pack(pady=(40, 20))
+        # 标题
+        tk.Label(
+            self.main_container,
+            text="✅ 休息结束",
+            font=_F.TITLE,
+            fg=_C.GREEN,
+            bg=_C.BG_VOID,
+        ).pack(pady=(40, 16))
+
+        tk.Label(
+            self.main_container,
+            text="请写下你的思考 ✍️",
+            font=_F.H2,
+            fg=_C.FG,
+            bg=_C.BG_VOID,
+        ).pack(pady=(0, 24))
+
+        # 输入框
+        input_frame = tk.Frame(self.main_container, bg=_C.CYAN, padx=2, pady=2)
+        input_frame.pack(fill=tk.BOTH, expand=True, padx=100, pady=(0, 20))
 
         self.text_answer = tk.Text(
-            self.main_container, font=_F.BODY_LG,
-            bg="#1e293b", fg=_C.FG,
+            input_frame,
+            font=_F.BODY_LG,
+            bg=_C.BG_SURFACE,
+            fg=_C.FG,
             insertbackground=_C.FG,
-            relief="flat", height=8, wrap=tk.WORD,
-            padx=16, pady=12,
-            highlightthickness=1,
-            highlightbackground="#2a3650",
-            highlightcolor=_C.CYAN,
+            relief="flat",
+            height=8,
+            wrap=tk.WORD,
+            padx=20,
+            pady=16,
         )
-        self.text_answer.pack(fill=tk.BOTH, expand=True, padx=120, pady=(0, 20))
+        self.text_answer.pack(fill=tk.BOTH, expand=True)
         self.text_answer.focus_set()
 
-        btn_frame = tk.Frame(self.main_container, bg="#080c14")
-        btn_frame.pack(pady=10)
-        _make_button(
-            btn_frame, "✅ 提交回答",
-            self._submit_answer,
-            bg=_C.GREEN_DEEP, hover_bg=_C.GREEN,
-        ).pack(side=tk.LEFT, padx=12)
-        _make_button(
-            btn_frame, "跳过",
-            self.force_close,
-            bg="#1e293b", hover_bg="#283548",
-            fg=_C.FG_DIM, font=_F.BTN_SM,
-        ).pack(side=tk.LEFT, padx=12)
+        # 按钮行
+        btn_frame = tk.Frame(self.main_container, bg=_C.BG_VOID)
+        btn_frame.pack(pady=16)
+
+        # 提交按钮
+        submit_container = tk.Frame(btn_frame, bg=_C.GREEN, padx=3, pady=3)
+        submit_container.pack(side=tk.LEFT, padx=12)
+        submit_btn = tk.Button(
+            submit_container,
+            text="✅ 提交回答",
+            command=self._submit_answer,
+            font=_F.BTN,
+            bg=_C.BG_SURFACE,
+            fg=_C.GREEN,
+            activebackground=_C.BG_HOVER,
+            activeforeground=_C.FG,
+            relief="flat", bd=0, padx=32, pady=12,
+            cursor="hand2",
+        )
+        submit_btn.pack()
+
+        def on_submit_enter(e):
+            submit_btn.config(bg=_C.BG_HOVER, fg=_C.GREEN_BRIGHT)
+            submit_container.config(bg=_C.GREEN_BRIGHT)
+        def on_submit_leave(e):
+            submit_btn.config(bg=_C.BG_SURFACE, fg=_C.GREEN)
+            submit_container.config(bg=_C.GREEN)
+
+        submit_btn.bind("<Enter>", on_submit_enter)
+        submit_btn.bind("<Leave>", on_submit_leave)
+
+        # 跳过按钮
+        skip_btn = tk.Button(
+            btn_frame,
+            text="跳过",
+            command=self.force_close,
+            font=_F.BTN_SM,
+            bg=_C.BG_SURFACE,
+            fg=_C.FG_DIM,
+            activebackground=_C.BG_HOVER,
+            activeforeground=_C.FG,
+            relief="flat", bd=0, padx=24, pady=12,
+            cursor="hand2",
+        )
+        skip_btn.pack(side=tk.LEFT, padx=12)
 
         self.text_answer.bind("<Control-Return>", lambda e: self._submit_answer())
         self.root.bind("<Escape>", lambda e: self.force_close())
@@ -477,7 +750,7 @@ class ReminderWindow:
             return
         logging.info("Video playback finished in rest mode.")
 
-    # ── 辅助操作 ───────────────────────────────────────────────────────────────
+    # ── 辅助操作 ──────────────────────────────────────────────────────────────
 
     def _handle_snooze(self):
         if not self.is_closed and self.on_snooze:
@@ -513,6 +786,12 @@ class ReminderWindow:
         if self.is_closed:
             return
         self.is_closed = True
+
+        # 停止动画
+        if self._animation_job:
+            self.root.after_cancel(self._animation_job)
+            self._animation_job = None
+
         self._cancel_timer("timer_id")
         self._cancel_timer("hide_timer_id")
         if self.video_player:
