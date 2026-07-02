@@ -15,7 +15,8 @@
 *   ⏳ **动态番茄钟**: 智能识别时段（如晨间冲刺），自动切换工作/休息时长策略。
 *   🧠 **深度自省系统**: 提供分阶段（早/中/晚）的心理建设提问，休息结束时仅展示问题供静思，不强制输入。
 *   📊 **健康指标追踪**: 每日强制/手动录入体重、血压等核心指标并存档。
-*   🎬 **休息运动视频**: 点击"立即进入休息模式"10 秒后，用系统默认播放器打开运动视频，遮罩自动半透明化。
+*   🎬 **嵌入式视频播放器**: 使用 `imageio` + `Pillow` 在 Tkinter Canvas 内直接渲染视频帧，无需外部播放器，窗口保持全屏沉浸不透明。
+*   📊 **健康数据提前提交**: 用户点击"立即进入休息模式"时立即保存生理指标，无需等待倒计时结束或填写反思回答。
 
 ---
 
@@ -27,6 +28,7 @@ graph TB
         Tray["系统托盘 (Pystray)"]
         Reminder["全屏提醒窗口 (Tkinter)"]
         SidePanels["双翼面板 (Left/Right Panel)"]
+        VideoPlayer["嵌入式视频播放器 (VideoPlayer)"]
     end
 
     subgraph Service_Layer["业务逻辑层"]
@@ -45,6 +47,7 @@ graph TB
     Tray -->|唤醒| Monitor
     Monitor -->|状态驱动| Reminder
     Reminder -->|渲染| SidePanels
+    Reminder -->|播放| VideoPlayer
     Monitor -->|读取/写入| Persistence_Layer
     Monitor -->|播放控制| AudioMgr
 ```
@@ -59,8 +62,10 @@ graph TB
     *   **职责**：全局状态机管理 (WORK -> PROMPT -> BREAK -> SNOOZE)；管理 `gui_queue`；触发跨进程清理。
     *   **边界**：不直接操作 UI 组件，仅通过回调或队列下达指令。
 *   **ReminderWindow (window.py)**
-    *   **职责**：管理全屏沉浸式体验；编排左（人生游戏）、右（生理指标）、中（计时与问答）三个核心仓的布局。
-    *   **关键接口**：通过 `on_answer` 回调将数据传回逻辑层。
+    *   **职责**：管理全屏沉浸式体验；编排左（人生游戏）、右（生理指标）、中（计时与问答）三个核心仓的布局；内置嵌入式视频播放器。
+    *   **关键接口**：`_save_health_data()` 在进入休息时立即提交指标，`_init_video_player()` 启动内嵌视频播放。
+*   **VideoPlayer (video_player.py)**
+    *   **职责**：基于 `imageio` + `Pillow` 的嵌入式视频播放器，在 Tkinter Canvas 内渲染帧，支持播放/暂停/停止生命周期，错误自愈。
 *   **Audio Manager (audio.py)**
     *   **职责**：处理音频加载、路径自愈（将相对路径转换为绝对路径）、跨状态背景音切换；每个阶段（工作/休息/提示）音乐只播放一次，避免重复播放干扰用户体验。
 *   **Config Manager (config_manager.py)**
@@ -139,6 +144,7 @@ work_health/
 │   ├── ui_left.py          # 人生游戏展示面板
 │   ├── ui_right.py         # 健康指标录入面板
 │   ├── utils.py            # UAC 绕过/进程清理/自启工具
+│   ├── video_player.py     # 嵌入式视频播放器 (imageio+Pillow)
 │   ├── view.py             # 窗口总线
 │   └── window.py           # 全屏提醒核心组件
 ├── config.json             # 系统运行时配置
@@ -165,7 +171,8 @@ work_health/
     - 新增 `environment.yml`（conda env 定义，pygame 走 pip 规避 DLL 问题）。
     - 新增 `pytest.ini` + 改造 `test_audio_logic.py` 为 pytest 规范。
 *   **v1.9 (2026-07-02)**: 
-    - 新增休息运动视频：点击"立即进入休息模式"10 秒后用系统默认播放器打开 `config.video.rest_path`，遮罩自动半透明（alpha 0.25）。
+    - 嵌入式视频播放器：使用 `imageio` + `Pillow` 在提醒窗口内直接渲染运动视频帧，替代 `os.startfile()` 外部播放器，全屏保持不透明沉浸体验。
+    - 健康数据提前提交：点击"立即进入休息模式"时立即保存生理指标，无需等待倒计时或回答。
     - 修复 `monitor.py` 硬编码 300s 超时与 5 分钟休息倒计时的竞态：`done_event.wait` 改为 `休息时长 + 150s`，避免抢跑销毁窗口。
     - 简化自省流程：休息结束直接关窗，不再强制输入回答（手动录入保留输入）。
     - `window.py` 新增 `expect_input` 参数区分"休息倒计时"与"手动录入"两种场景。
