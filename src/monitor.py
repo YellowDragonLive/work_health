@@ -95,6 +95,13 @@ class Monitor:
         self.work_time_remaining = self.work_duration_minutes * 60
         self.last_sync_time = time.time()
 
+        # Video
+        self.video_path = config.get("video", {}).get("rest_path")
+
+        # Video
+        video_cfg = config.get("video", {})
+        self.video_path = video_cfg.get("rest_path")
+
         # 自省问答追踪：当天已展示过的问题 ID
         self.shown_question_ids = []
 
@@ -260,8 +267,9 @@ class Monitor:
                     on_close=on_close_callback,
                     question=current_question,
                     on_answer=self._save_journal_answer,
-                    on_reflection_start=self.on_user_start_reflection, # 新增
+                    on_reflection_start=self.on_user_start_reflection,
                     mode_name=captured_mode_name,
+                    video_path=self.video_path,
                 )
             except Exception as e:
                 logging.error(f"GUI Error in show_window: {e}", exc_info=True)
@@ -272,8 +280,10 @@ class Monitor:
         if self.gui_queue:
             self.gui_queue.put(show_window)
             logging.info("Reminder window task queued. Waiting for user response...")
-            if not done_event.wait(timeout=300):
-                logging.critical("Reminder window did not close within 300s. Force-resetting state machine.")
+            # 超时 = 休息时长 + 用户反应缓冲(30s) + 反思输入时间(120s)
+            wait_timeout = captured_break_duration + 150
+            if not done_event.wait(timeout=wait_timeout):
+                logging.critical(f"Reminder window did not close within {wait_timeout}s. Force-resetting state machine.")
                 self.audio.stop()
                 self.reset_work()
                 return

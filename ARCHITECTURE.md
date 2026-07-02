@@ -8,13 +8,14 @@
 | **核心技术栈** | Python 3.10, Tkinter, Pygame (Audio), Pystray (Tray), JSON |
 | **运行环境** | conda env `work_health`（隔离依赖，避免多 Python 共存的 user site 污染） |
 | **核心价值** | 🛡️ 保护开发者生理健康，通过“人生游戏”框架实现长期生产力与心理自省的平衡。 |
-| **最后更新** | 2026-06-22 |
+| **最后更新** | 2026-07-02 |
 
 ### 核心功能点
 *   🎮 **人生游戏引擎**: 基于 Dan Koe 哲学，通过 `life_game.json` 配置 6 大核心组件（愿景/反愿景等）。
 *   ⏳ **动态番茄钟**: 智能识别时段（如晨间冲刺），自动切换工作/休息时长策略。
-*   🧠 **深度自省系统**: 提供分阶段（早/中/晚）的心理建设提问，支持 Markdown 格式日志持久化。
+*   🧠 **深度自省系统**: 提供分阶段（早/中/晚）的心理建设提问，休息结束时仅展示问题供静思，不强制输入。
 *   📊 **健康指标追踪**: 每日强制/手动录入体重、血压等核心指标并存档。
+*   🎬 **休息运动视频**: 点击"立即进入休息模式"10 秒后，用系统默认播放器打开运动视频，遮罩自动半透明化。
 
 ---
 
@@ -114,7 +115,7 @@ sequenceDiagram
     *   **端口抢占**：通过强制杀掉端口占用者，确保应用永远能够更新重启，不会死锁在后台。
     *   **音频防重复播放**：每个阶段（工作/休息/提示）的音乐仅播放一次，状态切换时重置播放状态，避免循环播放干扰用户专注。
     *   **状态机线程安全**：`Monitor.self.lock` 保护所有共享状态（`state`/`paused`/`running`/`work_time_remaining`/`completed_rounds`/`mode_name`/`shown_question_ids`），不在 `done_event.wait()` 和 `time.sleep()` 期间持锁。`on_user_snooze()` 直接 SNOOZE→WORK，无中间态竞态窗口。
-    *   **弹窗超时兜底**：`done_event.wait(timeout=300)` 防止 GUI 队列卡死导致 Monitor 线程永久阻塞；超时后强制 `reset_work()` 并记录 `CRITICAL` 日志。
+    *   **弹窗超时兜底**：`done_event.wait(timeout=休息时长+150s)` 防止 GUI 队列卡死导致 Monitor 线程永久阻塞；超时后强制 `reset_work()` 并记录 `CRITICAL` 日志。超时 = 休息时长 + 30s 反应缓冲 + 120s 反思输入缓冲。
     *   **文件 I/O 锁**：`config_manager._io_lock` 串行化所有 JSON 读写，避免多线程并发写入冲突。
 *   **性能优化 (Performance)**：
     - **非阻塞 I/O**：日志写入和音频播放均在独立线程或异步方式处理，不影响 UI 刷新。
@@ -163,6 +164,11 @@ work_health/
     - 修复 4 处裸 `except: pass`（`window.py`×2、`utils.py`×1、`main.py`×1），改为具体异常 + 日志。
     - 新增 `environment.yml`（conda env 定义，pygame 走 pip 规避 DLL 问题）。
     - 新增 `pytest.ini` + 改造 `test_audio_logic.py` 为 pytest 规范。
+*   **v1.9 (2026-07-02)**: 
+    - 新增休息运动视频：点击"立即进入休息模式"10 秒后用系统默认播放器打开 `config.video.rest_path`，遮罩自动半透明（alpha 0.25）。
+    - 修复 `monitor.py` 硬编码 300s 超时与 5 分钟休息倒计时的竞态：`done_event.wait` 改为 `休息时长 + 150s`，避免抢跑销毁窗口。
+    - 简化自省流程：休息结束直接关窗，不再强制输入回答（手动录入保留输入）。
+    - `window.py` 新增 `expect_input` 参数区分"休息倒计时"与"手动录入"两种场景。
 *   **v2.0 (Planned)**: 
     - 引入可视化图表（体重/血压/专注度趋势）。
     - 增加基于人生游戏的进度条视觉系统。

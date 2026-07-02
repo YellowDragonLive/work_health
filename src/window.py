@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import messagebox
 import logging
 import time
+import os
 from datetime import date
 
 from theme import _C, _F
@@ -12,7 +13,8 @@ from ui_right import RightHealthPanel
 
 class ReminderWindow:
     def __init__(self, message, duration_seconds, on_start_rest, on_snooze, on_close,
-                 question=None, on_answer=None, on_reflection_start=None, mode_name="default"):
+                 question=None, on_answer=None, on_reflection_start=None, mode_name="default",
+                 video_path=None, expect_input=False):
         self.message = message
         self.duration_seconds = duration_seconds
         self.on_start_rest = on_start_rest
@@ -22,6 +24,8 @@ class ReminderWindow:
         self.on_answer = on_answer
         self.on_reflection_start = on_reflection_start
         self.mode_name = mode_name
+        self.video_path = video_path
+        self.expect_input = expect_input
 
         self.root = None
         self.timer_id = None
@@ -105,6 +109,20 @@ class ReminderWindow:
         self.center_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._build_center_question()
 
+        # 10秒后用系统默认播放器打开运动视频
+        if self.video_path and os.path.exists(self.video_path):
+            self.root.after(10000, lambda: self._open_rest_video())
+
+    def _open_rest_video(self):
+        if self.is_closed: return
+        try:
+            os.startfile(self.video_path)
+            # 遮罩半透明，让用户看到后面的视频播放器
+            self.root.attributes("-alpha", 0.25)
+            logging.info(f"Opened rest video: {self.video_path}")
+        except Exception as e:
+            logging.error(f"Failed to open rest video: {e}")
+
     def _build_center_question(self):
         if self.question:
             # 使用 Modern Card 感官
@@ -131,6 +149,8 @@ class ReminderWindow:
         if not self.question:
             self.force_close()
             return
+
+        self.root.attributes("-alpha", 1.0)
 
         if self.on_reflection_start:
             self.on_reflection_start()
@@ -206,7 +226,10 @@ class ReminderWindow:
     def _start_countdown(self, remaining):
         if self.is_closed: return
         if remaining <= 0:
-            self._show_answer_input()
+            if self.expect_input:
+                self._show_answer_input()
+            else:
+                self.force_close()
             return
         if self._circle_timer: self._circle_timer.update(remaining, self._total_duration)
         self._cancel_timer("timer_id")
