@@ -42,3 +42,22 @@ desktop.ini
 .env
 .env.local
 *.log
+
+# Claude Code local config
+.claude/
+
+# Agent scratch / task notes
+*.txt
+
+# Large video assets (track separately, not in git)
+*.mp4
+
+# Agent / Editor local dirs
+.claude/
+.cursor/
+
+# Video assets (large binaries)
+*.mp4
+
+# Task notes
+*.txt
