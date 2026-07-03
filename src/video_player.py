@@ -284,7 +284,6 @@ class VideoPlayer(tk.Frame):
                 self._reader = None
             else:
                 reader = io.get_reader(self.video_path)
-            reader.set_position(0)  # 重置到开头
             self._reader = reader
 
             fps = reader.get_meta_data().get("fps", 30)
