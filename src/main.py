@@ -233,7 +233,18 @@ def main():
 
     resolve_audio_path("reminder_rest_path", "Bonus Track04.炎と永远——罗德岛战记1OP.mp3")
     resolve_audio_path("reflection_path", "17.Tune the rainbow——翼神传说多元变奏曲.mp3")
-            
+
+    # 视频路径解析（与音频类似的逻辑）
+    video_cfg = config.get("video", {})
+    video_path = video_cfg.get("rest_path")
+    if video_path and not os.path.exists(video_path):
+        potential_video = os.path.join(root_dir, video_path)
+        if os.path.exists(potential_video):
+            logging.info(f"Resolved video path: {potential_video}")
+            video_cfg["rest_path"] = potential_video
+        else:
+            logging.warning(f"Could not find video file: {video_path}")
+
     # 持久化经过验证/更正的路径
     save_config(config)
 

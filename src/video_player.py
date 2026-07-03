@@ -272,9 +272,16 @@ class VideoPlayer(tk.Frame):
 
     def _play_thread(self):
         """Background thread: decode frames; start audio on first frame."""
+        import time as _time
+        t0 = _time.time()
         try:
+            logging.info(f"VideoPlayer._play_thread: starting with {self.video_path}")
             io, Image, ImageTk, _ = _get_deps()
+            t1 = _time.time()
+            logging.info(f"VideoPlayer._play_thread: deps loaded in {t1-t0:.3f}s")
             reader = io.get_reader(self.video_path)
+            t2 = _time.time()
+            logging.info(f"VideoPlayer._play_thread: reader opened in {t2-t1:.3f}s")
             self._reader = reader
 
             fps = reader.get_meta_data().get("fps", 30)
@@ -286,7 +293,6 @@ class VideoPlayer(tk.Frame):
             self.after_idle(start_audio)
 
             frame_count = 0
-            import time as _time
 
             while self._playing and not self._closed:
                 if self._paused:
@@ -302,12 +308,27 @@ class VideoPlayer(tk.Frame):
                     self.after_idle(self._on_video_end)
                     break
 
+                # Debug: log first frame attempt
+                if frame_count == 0:
+                    logging.info(f"Frame 0: got frame shape={frame.shape}, creating PhotoImage...")
+
+                t3 = _time.time()
                 img = Image.fromarray(frame)
+                t4 = _time.time()
                 img = img.resize((self._width, self._height), Image.LANCZOS)
+                t5 = _time.time()
                 photo = ImageTk.PhotoImage(img)
+                t6 = _time.time()
+                if frame_count == 0:
+                    logging.info(f"Frame 0: timings - fromarray={t4-t3:.3f}s resize={t5-t4:.3f}s PhotoImage={t6-t5:.3f}s")
+
+                if frame_count == 0:
+                    logging.info(f"Frame 0: PhotoImage created, queuing...")
 
                 try:
                     self._frame_queue.put_nowait((photo, frame_count))
+                    if frame_count == 0:
+                        logging.info(f"Frame 0: queued successfully, queue_size=1")
                 except queue.Full:
                     try:
                         self._frame_queue.get_nowait()

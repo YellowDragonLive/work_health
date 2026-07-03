@@ -1,11 +1,11 @@
 {
     "audio": {
-        "reminder_rest_path": "src/assets/audio/Bonus Track04.炎と永远——罗德岛战记1OP.mp3",
-        "reflection_path": "src/assets/audio/17.Tune the rainbow——翼神传说多元变奏曲.mp3",
+        "reminder_rest_path": "X:\\work_code\\work_health\\src/assets/audio/Bonus Track04.炎と永远——罗德岛战记1OP.mp3",
+        "reflection_path": "X:\\work_code\\work_health\\src/assets/audio/17.Tune the rainbow——翼神传说多元变奏曲.mp3",
         "volume": 1
     },
     "video": {
-        "rest_path": "src/assets/video/运动5分钟，相当于步行1小时的热量消耗.mp4"
+        "rest_path": "X:\\work_code\\work_health\\src/assets/video/运动5分钟，相当于步行1小时的热量消耗.mp4"
     },
     "pomodoro": {
         "default": {
@@ -21,7 +21,7 @@
         },
         "test": {
             "work_duration": 0.1,
-            "rest_duration": 0.1
+            "rest_duration": 5
         }
     }
 }
