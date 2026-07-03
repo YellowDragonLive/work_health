@@ -127,6 +127,16 @@ class VideoPlayer(tk.Frame):
             logging.warning(f"VideoPlayer.load: file not found {path}")
             return False
         self.video_path = path
+        # 预热 reader：提前打开视频文件，解析元数据
+        # 这样 play() 时只需 seek 到开头，不用再等格式解析
+        try:
+            io, _, _, _ = _get_deps()
+            self._reader = io.get_reader(path)
+            metadata = self._reader.get_meta_data()
+            logging.info(f"VideoPlayer.loaded: {metadata.get('size')} {metadata.get('fps')}fps")
+        except Exception as e:
+            logging.warning(f"VideoPlayer.load warmup failed: {e}")
+            self._reader = None
         return True
 
     def play(self):
@@ -268,7 +278,13 @@ class VideoPlayer(tk.Frame):
         """Background thread: decode frames; start audio on first frame."""
         try:
             io, Image, ImageTk, _ = _get_deps()
-            reader = io.get_reader(self.video_path)
+            # 复用预热的 reader，避免再次解析格式
+            if self._reader is not None:
+                reader = self._reader
+                self._reader = None
+            else:
+                reader = io.get_reader(self.video_path)
+            reader.set_position(0)  # 重置到开头
             self._reader = reader
 
             fps = reader.get_meta_data().get("fps", 30)
