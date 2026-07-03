@@ -293,12 +293,14 @@ class VideoPlayer(tk.Frame):
             self.after_idle(start_audio)
 
             frame_count = 0
+            frame_start_time = _time.time()  # 用于精确帧时控制
 
             while self._playing and not self._closed:
                 if self._paused:
                     _time.sleep(0.05)
                     continue
 
+                frame_decode_start = _time.time()
                 try:
                     frame = reader.get_next_data()
                 except StopIteration:
@@ -308,27 +310,19 @@ class VideoPlayer(tk.Frame):
                     self.after_idle(self._on_video_end)
                     break
 
-                # Debug: log first frame attempt
                 if frame_count == 0:
-                    logging.info(f"Frame 0: got frame shape={frame.shape}, creating PhotoImage...")
+                    logging.info(f"Frame 0: got frame shape={frame.shape}")
 
-                t3 = _time.time()
                 img = Image.fromarray(frame)
-                t4 = _time.time()
                 img = img.resize((self._width, self._height), Image.LANCZOS)
-                t5 = _time.time()
                 photo = ImageTk.PhotoImage(img)
-                t6 = _time.time()
-                if frame_count == 0:
-                    logging.info(f"Frame 0: timings - fromarray={t4-t3:.3f}s resize={t5-t4:.3f}s PhotoImage={t6-t5:.3f}s")
 
                 if frame_count == 0:
-                    logging.info(f"Frame 0: PhotoImage created, queuing...")
+                    decode_time = _time.time() - frame_decode_start
+                    logging.info(f"Frame 0: processing took {decode_time:.3f}s")
 
                 try:
                     self._frame_queue.put_nowait((photo, frame_count))
-                    if frame_count == 0:
-                        logging.info(f"Frame 0: queued successfully, queue_size=1")
                 except queue.Full:
                     try:
                         self._frame_queue.get_nowait()
@@ -336,8 +330,12 @@ class VideoPlayer(tk.Frame):
                     except queue.Empty:
                         pass
 
+                # 精确帧时控制：测量本帧实际耗时，动态补偿以保持实时播放
                 frame_count += 1
-                _time.sleep(frame_duration * 0.92)
+                elapsed = _time.time() - frame_start_time
+                sleep_time = max(0, frame_duration - elapsed)
+                _time.sleep(sleep_time)
+                frame_start_time = _time.time()
 
             reader.close()
         except Exception as e:
@@ -362,10 +360,6 @@ class VideoPlayer(tk.Frame):
                 self._width // 2, self._height // 2,
                 image=photo, anchor="center",
             )
-
-            # Debug: log first few frames
-            if frame_count < 3:
-                logging.info(f"Frame {frame_count}: canvas {self._width}x{self._height}, image_id={img_id}")
 
             self.canvas.update_idletasks()
         except queue.Empty:
