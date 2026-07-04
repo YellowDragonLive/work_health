@@ -45,7 +45,7 @@ class ReminderWindow:
         self.hide_timer_id = None
         self.is_closed = False
         self._circle_timer = None
-        self._total_duration = duration_seconds
+
         self.health_panel = None
         self.video_player = None
         self._animation_job = None
@@ -451,44 +451,8 @@ class ReminderWindow:
         self._build_health_inputs(right_panel)
 
     def _build_bottom_section(self):
-        """底部区域：环形计时器"""
-        if self.duration_seconds > 0:
-            self._build_countdown_display()
-
+        """底部区域（内部计时，无显示）"""
         self._start_countdown(self.duration_seconds)
-
-    def _build_countdown_display(self):
-        """构建大字倒计时显示"""
-        timer_frame = tk.Frame(self.main_container, bg=_C.BG_VOID)
-        timer_frame.pack(pady=(0, 16))
-
-        # 外层辉光边框
-        outer = tk.Frame(timer_frame, bg=_C.CYAN, padx=3, pady=3)
-        outer.pack()
-
-        # 主容器
-        container = tk.Frame(outer, bg=_C.BG_SURFACE, padx=40, pady=16)
-        container.pack()
-
-        # 大字倒计时
-        self._timer_label = tk.Label(
-            container,
-            text="00:00",
-            font=("Consolas", 64, "bold"),
-            fg=_C.CYAN,
-            bg=_C.BG_SURFACE,
-        )
-        self._timer_label.pack()
-
-        # 状态文字
-        self._timer_status = tk.Label(
-            container,
-            text="休息倒计时",
-            font=_F.SMALL,
-            fg=_C.FG_DIM,
-            bg=_C.BG_SURFACE,
-        )
-        self._timer_status.pack()
 
     def _fill_life_game(self, parent):
         """在人生游戏面板中展示核心使命片段。"""
@@ -647,21 +611,6 @@ class ReminderWindow:
             else:
                 self.force_close()
             return
-
-        # 更新大字倒计时
-        if hasattr(self, '_timer_label'):
-            mins, secs = divmod(int(remaining), 60)
-            self._timer_label.config(text=f"{mins:02d}:{secs:02d}")
-
-            # 颜色随剩余时间变化
-            ratio = remaining / self._total_duration if self._total_duration > 0 else 0
-            if ratio > 0.5:
-                color = _C.CYAN
-            elif ratio > 0.2:
-                color = _C.AMBER
-            else:
-                color = _C.RED
-            self._timer_label.config(fg=color)
 
         self._cancel_timer("timer_id")
         self.timer_id = self.root.after(1000, lambda: self._start_countdown(remaining - 1))

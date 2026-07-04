@@ -31,7 +31,7 @@ def show_manual_record(on_answer=None, on_reflection_start=None):
         "zh": "记录当前的身体状态与思考。"
     }
 
-    # 手动记录：duration=0 时会跳过倒计时直接进入回答模式
+    # 手动记录：duration=0 时会直接进入回答模式
     _active_window = ReminderWindow(
         "手动录入每日指标", 0, None, None, None,
         question=question, on_answer=on_answer, on_reflection_start=on_reflection_start,
