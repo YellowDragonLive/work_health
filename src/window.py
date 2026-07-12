@@ -90,6 +90,7 @@ class ReminderWindow:
         self._build_hide_hint()
 
         self.root.bind("<Escape>", lambda e: self._handle_hide())
+        self.root.bind("<Return>", lambda e: self._handle_start_rest())
         self.root.lift()
         self.root.focus_force()
 
@@ -212,7 +213,7 @@ class ReminderWindow:
         """底部隐藏提示"""
         self.btn_hide = tk.Label(
             self.main_container,
-            text="按 [Esc] 暂时隐藏 15 秒",
+            text="按 [Enter] 立即休息  |  按 [Esc] 暂时隐藏 15 秒",
             font=_F.SMALL,
             fg=_C.FG_MUTED,
             bg=_C.BG_VOID,
