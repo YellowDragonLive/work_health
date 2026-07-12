@@ -8,7 +8,16 @@ import logging
 from PIL import Image
 from monitor import Monitor
 from config_manager import load_config, save_config, load_health_data, check_today_record_status
-from utils import hide_console, is_autostart_enabled, set_autostart
+from utils import hide_console, set_autostart
+
+
+def is_autostart_enabled():
+    """读 config.json 的 autostart 字段，config.json 是真值来源。"""
+    try:
+        cfg = load_config()
+        return bool(cfg.get("autostart", False))
+    except Exception:
+        return False
 
 # Configure Logging
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -125,6 +134,11 @@ def record_health_data_threaded(icon, item):
 
 def toggle_autostart(icon, item):
     enable = not is_autostart_enabled()
+    # 写 config.json
+    config = load_config()
+    config["autostart"] = enable
+    save_config(config)
+    # 同步注册表
     set_autostart(enable)
     logging.info("Autostart toggled. Enabled=%s", enable)
     try:
@@ -200,7 +214,11 @@ def main():
             os._exit(0)
 
     config = load_config()
-    
+
+    # 启动时同步注册表：config.json 的 autostart 字段驱动注册表
+    if config.get("autostart", False):
+        set_autostart(True)
+
     # 确保 audio 配置结构存在
     if "audio" not in config:
         config["audio"] = {
