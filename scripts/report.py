@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Generate health report chart from health_data.json.
 
-This script reads health data, generates a trend chart with 4 indicators
-(weight, systolic BP, diastolic BP, heart rate), and saves it as PNG.
+This script reads health data, generates 3 trend charts:
+1. Weight (体重)
+2. Blood Pressure (血压) - systolic & diastolic
+3. Heart Rate (心率)
 """
 
 import os
@@ -21,24 +23,22 @@ plt.rcParams['axes.unicode_minus'] = False
 # Paths
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(SCRIPT_DIR)
-SRC_DIR = os.path.join(BASE_DIR, "src")
 ASSETS_DIR = os.path.join(BASE_DIR, "assets")
-HEALTH_DATA_FILE = os.path.join(SRC_DIR, "health_data.json")
+HEALTH_DATA_FILE = os.path.join(BASE_DIR, "health_data.json")
 OUTPUT_FILE = os.path.join(ASSETS_DIR, "health_report.png")
 
 # Chart settings
-WIDTH, HEIGHT = 800, 500
+WIDTH, HEIGHT = 800, 900  # Taller for 3 subplots
 DPI = 100
 BG_COLOR = '#0d1117'
 GRID_COLOR = '#21262d'
 TEXT_COLOR = '#e6edf3'
 
-# Line styles
-LINES = [
-    {'key': 'weight', 'label': '体重', 'unit': 'kg', 'color': '#f97316', 'marker': 'o', 'linestyle': '-'},
-    {'key': 'bp_high', 'label': '收缩压', 'unit': 'mmHg', 'color': '#ef4444', 'marker': 's', 'linestyle': '-'},
-    {'key': 'bp_low', 'label': '舒张压', 'unit': 'mmHg', 'color': '#3b82f6', 'marker': 's', 'linestyle': '-'},
-    {'key': 'heart_rate', 'label': '心率', 'unit': 'BPM', 'color': '#22c55e', 'marker': '^', 'linestyle': '--'},
+# 3 charts: weight, blood pressure, heart rate
+CHARTS = [
+    {'key': 'weight', 'label': '体重', 'unit': 'kg', 'color': '#f97316', 'marker': 'o'},
+    {'key': 'bp', 'label': '血压', 'unit': 'mmHg', 'color_high': '#ef4444', 'color_low': '#3b82f6', 'marker': 's'},
+    {'key': 'heart_rate', 'label': '心率', 'unit': 'BPM', 'color': '#22c55e', 'marker': '^'},
 ]
 
 
@@ -79,16 +79,8 @@ def extract_recent_data(data, days=30):
     return entries
 
 
-def compute_stats(entries, key):
-    """Compute min, max, avg for a given key."""
-    values = [e[key] for e in entries if e.get(key) is not None]
-    if not values:
-        return None, None, None
-    return min(values), max(values), sum(values) / len(values)
-
-
 def generate_report():
-    """Generate the health report chart."""
+    """Generate the health report chart with 3 subplots."""
     data = load_health_data()
 
     if not data:
@@ -103,99 +95,107 @@ def generate_report():
         create_empty_chart()
         return
 
-    # Prepare data for plotting
+    # Prepare dates
     dates = [e['date'] for e in entries]
 
-    # Create figure with dark background
-    fig, ax1 = plt.subplots(figsize=(WIDTH / DPI, HEIGHT / DPI), dpi=DPI)
+    # Create figure with 3 subplots
+    fig, axes = plt.subplots(3, 1, figsize=(WIDTH / DPI, HEIGHT / DPI), dpi=DPI)
     fig.patch.set_facecolor(BG_COLOR)
-    ax1.set_facecolor(BG_COLOR)
 
-    # Plot weight on primary Y axis
+    # --- Chart 1: Weight ---
+    ax = axes[0]
+    ax.set_facecolor(BG_COLOR)
     weight_vals = [e.get('weight') for e in entries]
     if any(v is not None for v in weight_vals):
-        ax1.plot(dates, weight_vals,
-                 color=LINES[0]['color'], marker=LINES[0]['marker'],
-                 linewidth=2, label=f"体重 ({LINES[0]['unit']})")
-        ax1.set_xlabel('日期', color=TEXT_COLOR, fontsize=10)
-        ax1.set_ylabel('体重 (kg)', color=LINES[0]['color'], fontsize=10)
-        ax1.tick_params(axis='y', labelcolor=LINES[0]['color'])
+        ax.plot(dates, weight_vals,
+                color=CHARTS[0]['color'], marker=CHARTS[0]['marker'],
+                linewidth=2, label=f"体重 ({CHARTS[0]['unit']})")
+        ax.legend(loc='upper right', framealpha=0.9,
+                  facecolor=BG_COLOR, edgecolor=GRID_COLOR,
+                  labelcolor=TEXT_COLOR, fontsize=9)
+        # Stats
+        valid = [v for v in weight_vals if v is not None]
+        if valid:
+            ax.text(0.02, 0.95, f"均值: {sum(valid)/len(valid):.1f}kg  范围: {min(valid):.1f}-{max(valid):.1f}kg",
+                    transform=ax.transAxes, color=TEXT_COLOR, fontsize=8, va='top')
+    else:
+        ax.text(0.5, 0.5, '暂无体重数据', transform=ax.transAxes, ha='center', va='center',
+                color=TEXT_COLOR, fontsize=10)
+    ax.set_title('体重趋势（近30天）', color=TEXT_COLOR, fontsize=11, pad=8)
+    ax.tick_params(colors=TEXT_COLOR)
+    ax.grid(True, color=GRID_COLOR, alpha=0.5)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
+    plt.setp(ax.xaxis.get_majorticklabels(), rotation=45, ha='right')
+    for spine in ax.spines.values():
+        spine.set_color(GRID_COLOR)
 
-    # Create secondary Y axis for BP and heart rate
-    ax2 = ax1.twinx()
-    ax2.set_facecolor(BG_COLOR)
-
-    # Plot BP (both lines on same axis)
+    # --- Chart 2: Blood Pressure ---
+    ax = axes[1]
+    ax.set_facecolor(BG_COLOR)
     bp_high_vals = [e.get('bp_high') for e in entries]
     bp_low_vals = [e.get('bp_low') for e in entries]
+    if any(v is not None for v in bp_high_vals) or any(v is not None for v in bp_low_vals):
+        if any(v is not None for v in bp_high_vals):
+            ax.plot(dates, bp_high_vals,
+                    color=CHARTS[1]['color_high'], marker=CHARTS[1]['marker'],
+                    linewidth=2, label=f"收缩压 ({CHARTS[1]['unit']})")
+        if any(v is not None for v in bp_low_vals):
+            ax.plot(dates, bp_low_vals,
+                    color=CHARTS[1]['color_low'], marker=CHARTS[1]['marker'],
+                    linewidth=2, label=f"舒张压 ({CHARTS[1]['unit']})")
+        ax.legend(loc='upper right', framealpha=0.9,
+                  facecolor=BG_COLOR, edgecolor=GRID_COLOR,
+                  labelcolor=TEXT_COLOR, fontsize=9)
+        # Stats
+        valid_high = [v for v in bp_high_vals if v is not None]
+        valid_low = [v for v in bp_low_vals if v is not None]
+        if valid_high:
+            ax.text(0.02, 0.95, f"收缩压均值: {sum(valid_high)/len(valid_high):.0f}mmHg",
+                    transform=ax.transAxes, color=CHARTS[1]['color_high'], fontsize=8, va='top')
+        if valid_low:
+            ax.text(0.02, 0.80, f"舒张压均值: {sum(valid_low)/len(valid_low):.0f}mmHg",
+                    transform=ax.transAxes, color=CHARTS[1]['color_low'], fontsize=8, va='top')
+    else:
+        ax.text(0.5, 0.5, '暂无血压数据', transform=ax.transAxes, ha='center', va='center',
+                color=TEXT_COLOR, fontsize=10)
+    ax.set_title('血压趋势（近30天）', color=TEXT_COLOR, fontsize=11, pad=8)
+    ax.tick_params(colors=TEXT_COLOR)
+    ax.grid(True, color=GRID_COLOR, alpha=0.5)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
+    plt.setp(ax.xaxis.get_majorticklabels(), rotation=45, ha='right')
+    for spine in ax.spines.values():
+        spine.set_color(GRID_COLOR)
+
+    # --- Chart 3: Heart Rate ---
+    ax = axes[2]
+    ax.set_facecolor(BG_COLOR)
     hr_vals = [e.get('heart_rate') for e in entries]
-
-    if any(v is not None for v in bp_high_vals):
-        ax2.plot(dates, bp_high_vals,
-                 color=LINES[1]['color'], marker=LINES[1]['marker'],
-                 linewidth=1.5, label=f"收缩压 ({LINES[1]['unit']})")
-    if any(v is not None for v in bp_low_vals):
-        ax2.plot(dates, bp_low_vals,
-                 color=LINES[2]['color'], marker=LINES[2]['marker'],
-                 linewidth=1.5, label=f"舒张压 ({LINES[2]['unit']})")
-
-    # Plot heart rate
     if any(v is not None for v in hr_vals):
-        ax2.plot(dates, hr_vals,
-                 color=LINES[3]['color'], marker=LINES[3]['marker'],
-                 linewidth=1.5, linestyle=LINES[3]['linestyle'],
-                 label=f"心率 ({LINES[3]['unit']})")
-
-    ax2.set_ylabel('血压/心率 (mmHg/BPM)', color=TEXT_COLOR, fontsize=10)
-    ax2.tick_params(axis='y', labelcolor=TEXT_COLOR)
-    ax2.set_ylim(0, 200)
-
-    # Format x-axis dates
-    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax1.xaxis.set_major_locator(mdates.AutoDateLocator())
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45, ha='right')
-    ax1.tick_params(axis='x', labelcolor=TEXT_COLOR)
-
-    # Style grid
-    ax1.grid(True, color=GRID_COLOR, alpha=0.5)
-
-    # Title
-    plt.title('健康指标趋势（近30天）', color=TEXT_COLOR, fontsize=12, pad=10)
-
-    # Combined legend
-    lines1, labels1 = ax1.get_legend_handles_labels()
-    lines2, labels2 = ax2.get_legend_handles_labels()
-    ax1.legend(lines1 + lines2, labels1 + labels2,
-               loc='upper right', framealpha=0.9,
-               facecolor=BG_COLOR, edgecolor=GRID_COLOR,
-               labelcolor=TEXT_COLOR, fontsize=8)
-
-    # Style tick labels
-    ax1.tick_params(colors=TEXT_COLOR)
-    for spine in ax1.spines.values():
+        ax.plot(dates, hr_vals,
+                color=CHARTS[2]['color'], marker=CHARTS[2]['marker'],
+                linewidth=2, label=f"心率 ({CHARTS[2]['unit']})")
+        ax.legend(loc='upper right', framealpha=0.9,
+                  facecolor=BG_COLOR, edgecolor=GRID_COLOR,
+                  labelcolor=TEXT_COLOR, fontsize=9)
+        # Stats
+        valid = [v for v in hr_vals if v is not None]
+        if valid:
+            ax.text(0.02, 0.95, f"均值: {sum(valid)/len(valid):.0f}BPM  范围: {min(valid):.0f}-{max(valid):.0f}BPM",
+                    transform=ax.transAxes, color=TEXT_COLOR, fontsize=8, va='top')
+    else:
+        ax.text(0.5, 0.5, '暂无心率数据', transform=ax.transAxes, ha='center', va='center',
+                color=TEXT_COLOR, fontsize=10)
+    ax.set_title('心率趋势（近30天）', color=TEXT_COLOR, fontsize=11, pad=8)
+    ax.tick_params(colors=TEXT_COLOR)
+    ax.grid(True, color=GRID_COLOR, alpha=0.5)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
+    plt.setp(ax.xaxis.get_majorticklabels(), rotation=45, ha='right')
+    for spine in ax.spines.values():
         spine.set_color(GRID_COLOR)
-    for spine in ax2.spines.values():
-        spine.set_color(GRID_COLOR)
-
-    # Add stats summary at bottom
-    stats_text = []
-    for line in LINES:
-        key = line['key']
-        label = line['label']
-        unit = line['unit']
-        vals = [e.get(key) for e in entries if e.get(key) is not None]
-        if vals:
-            avg = sum(vals) / len(vals)
-            stats_text.append(f"{label}: 均值={avg:.1f}{unit}")
-
-    if stats_text:
-        stats_str = '  |  '.join(stats_text)
-        fig.text(0.5, 0.02, stats_str, ha='center', fontsize=8,
-                 color=TEXT_COLOR, style='italic')
 
     # Adjust layout
     plt.tight_layout()
-    fig.subplots_adjust(bottom=0.15)
+    fig.subplots_adjust(hspace=0.4)
 
     # Save
     os.makedirs(ASSETS_DIR, exist_ok=True)
@@ -205,16 +205,22 @@ def generate_report():
 
 
 def create_empty_chart():
-    """Create an empty chart placeholder."""
-    fig, ax = plt.subplots(figsize=(WIDTH / DPI, HEIGHT / DPI), dpi=DPI)
+    """Create an empty chart placeholder with 3 subplots."""
+    fig, axes = plt.subplots(3, 1, figsize=(WIDTH / DPI, HEIGHT / DPI), dpi=DPI)
     fig.patch.set_facecolor(BG_COLOR)
-    ax.set_facecolor(BG_COLOR)
 
-    ax.text(0.5, 0.5, '暂无报表数据\n点击"刷新报表"生成',
-            transform=ax.transAxes, ha='center', va='center',
-            color=TEXT_COLOR, fontsize=14)
-    ax.axis('off')
+    titles = ['体重趋势（近30天）', '血压趋势（近30天）', '心率趋势（近30天）']
+    for ax in axes:
+        ax.set_facecolor(BG_COLOR)
+        ax.text(0.5, 0.5, '暂无数据', transform=ax.transAxes, ha='center', va='center',
+                color=TEXT_COLOR, fontsize=10)
+        ax.set_title(titles[axes.index(ax)], color=TEXT_COLOR, fontsize=11, pad=8)
+        ax.tick_params(colors=TEXT_COLOR)
+        ax.grid(True, color=GRID_COLOR, alpha=0.3)
+        ax.axis('off')
 
+    plt.tight_layout()
+    fig.subplots_adjust(hspace=0.4)
     os.makedirs(ASSETS_DIR, exist_ok=True)
     plt.savefig(OUTPUT_FILE, dpi=DPI, facecolor=BG_COLOR, edgecolor='none')
     plt.close()

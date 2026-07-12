@@ -28,15 +28,16 @@ REPORT_IMG = os.path.join(ASSETS_DIR, "health_report.png")
 def _run_report_script():
     """在子线程运行 report.py 生成图表。"""
     script_path = os.path.join(BASE_DIR, "scripts", "report.py")
-    lib_path = os.path.join(BASE_DIR, "lib")
 
     def run():
         try:
-            env = os.environ.copy()
-            env["PYTHONPATH"] = lib_path
+            # 使用 work_health 环境的 Python
+            python_exe = r"C:\Users\13410\.conda\envs\work_health\python.exe"
+            if not os.path.exists(python_exe):
+                python_exe = sys.executable  # 回退到当前 Python
+
             subprocess.Popen(
-                [sys.executable, script_path],
-                env=env,
+                [python_exe, script_path],
                 creationflags=subprocess.DETACHED_PROCESS
             )
         except Exception as e:
@@ -60,19 +61,17 @@ class HealthDashboard:
         """显示窗口。"""
         self.root = tk.Toplevel(self.parent)
         self.root.title("健康管理")
-        self.root.geometry("900x750")
-        self.root.resizable(False, False)
-        self.root.configure(bg=_C.BG_VOID)
+        self.root.geometry("900x700")
+        self.root.minsize(900, 500)
+        self.root.configure(bg=_C.BG_SURFACE)
 
         # 居中
         self.root.update_idletasks()
-        w = self.root.winfo_width()
-        h = self.root.winfo_height()
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         x = (sw - 900) // 2
-        y = (sh - 750) // 2
-        self.root.geometry(f"900x750+{x}+{y}")
+        y = (sh - 700) // 2
+        self.root.geometry(f"900x700+{x}+{y}")
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -85,34 +84,55 @@ class HealthDashboard:
         self.root.focus_force()
 
     def _build_ui(self):
-        """构建 UI。"""
-        # 主容器
-        main = tk.Frame(self.root, bg=_C.BG_VOID)
-        main.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+        """构建 UI（支持滚动）。"""
+        # 创建 Canvas + Scrollbar 实现滚动
+        canvas = tk.Canvas(self.root, bg=_C.BG_BASE, highlightthickness=0)
+        scrollbar = tk.Scrollbar(self.root, orient=tk.VERTICAL, command=canvas.yview)
+        scrollable_frame = tk.Frame(canvas, bg=_C.BG_BASE)
+
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        # 鼠标滚轮支持
+        def _on_mousewheel(event):
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        canvas.bind_all("<MouseWheel>", _on_mousewheel)
+
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # 保存滚动相关引用，窗口关闭时解绑
+        self._canvas = canvas
+        self._scroll_frame = scrollable_frame
 
         # 标题行
-        header = tk.Frame(main, bg=_C.BG_VOID)
-        header.pack(fill=tk.X, pady=(0, 16))
+        header = tk.Frame(scrollable_frame, bg=_C.BG_BASE)
+        header.pack(fill=tk.X, padx=20, pady=(20, 16))
 
-        title = tk.Label(header, text="📊 健康管理", font=(_F.MAIN, 18, "bold"),
-                         fg=_C.FG, bg=_C.BG_VOID)
+        title = tk.Label(header, text="📊 健康管理", font=_F.H2,
+                         fg=_C.FG, bg=_C.BG_BASE)
         title.pack(side=tk.LEFT)
 
         refresh_btn = _make_button(header, "🔄 刷新报表", self._refresh_report,
-                                  bg=_C.BG_SURFACE, fg=_C.FG,
-                                  active_bg=_C.BG_HOVER, width=12)
+                                  bg=_C.BG_SURFACE, hover_bg=_C.BG_HOVER, fg=_C.FG,
+                                  width=12)
         refresh_btn.pack(side=tk.RIGHT)
 
-        create_glow_line(main, color=_C.BORDER, width=1).pack(fill=tk.X, pady=(0, 16))
+        create_glow_line(scrollable_frame, color=_C.BORDER_LIGHT, height=1).pack(fill=tk.X, padx=20, pady=(0, 16))
 
         # 今日录入区域
-        form_label = tk.Label(main, text="今日录入", font=(_F.MAIN, 13, "bold"),
-                              fg=_C.FG, bg=_C.BG_VOID)
-        form_label.pack(anchor=tk.W, pady=(0, 8))
+        form_label = tk.Label(scrollable_frame, text="今日录入", font=_F.H3,
+                              fg=_C.FG, bg=_C.BG_BASE)
+        form_label.pack(anchor=tk.W, padx=20, pady=(0, 8))
 
-        form_frame = tk.Frame(main, bg=_C.BG_SURFACE, padx=16, pady=16,
-                              highlightbackground=_C.BORDER, highlightthickness=1)
-        form_frame.pack(fill=tk.X, pady=(0, 20))
+        form_frame = tk.Frame(scrollable_frame, bg=_C.BG_OVERLAY, padx=16, pady=16,
+                              highlightbackground=_C.BORDER_LIGHT, highlightthickness=1)
+        form_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
 
         # 输入框行
         fields = [
@@ -123,44 +143,45 @@ class HealthDashboard:
         ]
 
         for i, (key, label, default) in enumerate(fields):
-            row = tk.Frame(form_frame, bg=_C.BG_SURFACE)
+            row = tk.Frame(form_frame, bg=_C.BG_OVERLAY)
             row.pack(fill=tk.X, pady=6)
 
-            lbl = tk.Label(row, text=label, font=(_F.MAIN, 11),
-                           fg=_C.FG_DIM, bg=_C.BG_SURFACE, width=16, anchor=tk.W)
+            lbl = tk.Label(row, text=label, font=_F.BODY,
+                           fg=_C.FG_DIM, bg=_C.BG_OVERLAY, width=16, anchor=tk.W)
             lbl.pack(side=tk.LEFT)
 
-            entry = tk.Entry(row, font=(_F.MAIN, 12), bg=_C.BG_OVERLAY,
+            entry = tk.Entry(row, font=_F.BODY_LG, bg=_C.BG_SURFACE,
                              fg=_C.FG, insertbackground=_C.FG,
                              relief=tk.FLAT, bd=4,
-                             highlightbackground=_C.BORDER, highlightthickness=1)
+                             highlightbackground=_C.BORDER_LIGHT, highlightthickness=1)
             entry.insert(0, default)
             entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0))
             self.entries[key] = entry
 
         # 保存按钮
-        btn_frame = tk.Frame(form_frame, bg=_C.BG_SURFACE)
+        btn_frame = tk.Frame(form_frame, bg=_C.BG_OVERLAY)
         btn_frame.pack(fill=tk.X, pady=(12, 0))
 
         self.save_button = _make_button(btn_frame, "💾 保存今日指标", self._save_data,
-                                       bg=_C.BLUE, fg="white",
-                                       active_bg=_C.BLUE_BRIGHT, width=20)
+                                       bg=_C.BLUE, hover_bg=_C.BLUE_BRIGHT, fg="white",
+                                       width=20)
         self.save_button.pack()
 
         # 趋势报表区域
-        chart_label = tk.Label(main, text="趋势报表", font=(_F.MAIN, 13, "bold"),
-                               fg=_C.FG, bg=_C.BG_VOID)
-        chart_label.pack(anchor=tk.W, pady=(0, 8))
+        chart_label = tk.Label(scrollable_frame, text="趋势报表", font=_F.H3,
+                               fg=_C.FG, bg=_C.BG_BASE)
+        chart_label.pack(anchor=tk.W, padx=20, pady=(0, 8))
 
-        chart_frame = tk.Frame(main, bg=_C.BG_SURFACE,
-                               highlightbackground=_C.BORDER, highlightthickness=1)
-        chart_frame.pack(fill=tk.BOTH, expand=True)
+        chart_frame = tk.Frame(scrollable_frame, bg=_C.BG_OVERLAY,
+                               highlightbackground=_C.BORDER_LIGHT, highlightthickness=1)
+        chart_frame.pack(fill=tk.X, padx=20, pady=(0, 20))
 
         # 图片标签
-        self.report_label = tk.Label(chart_frame, text="", bg=_C.BG_SURFACE)
-        self.report_label.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self.report_label = tk.Label(chart_frame, text="", bg=_C.BG_OVERLAY)
+        self.report_label.pack(fill=tk.X, padx=8, pady=8)
 
-        self._load_report_image()
+        # 延迟加载图片，确保窗口初始化完成
+        self.root.after(100, self._load_report_image)
 
     def _prefill_today(self):
         """预填今日已有数据。"""
@@ -180,12 +201,20 @@ class HealthDashboard:
         """加载报表图片。"""
         if os.path.exists(REPORT_IMG):
             try:
+                # 确保窗口准备好
+                self.root.update_idletasks()
+
                 img = Image.open(REPORT_IMG)
-                img = img.resize((860, 430), Image.LANCZOS)
-                self.report_image = ImageTk.PhotoImage(img)
+                # 3子图布局: 800x900, 显示为更宽的比例
+                display_w = 860
+                display_h = int(900 * (display_w / 800))
+                img = img.resize((display_w, display_h), Image.LANCZOS)
+
+                # 指定 master 为 Toplevel 的 tk 解释器
+                self.report_image = ImageTk.PhotoImage(img, master=self.root)
                 self.report_label.configure(image=self.report_image, text="")
             except Exception as e:
-                logging.error(f"Failed to load report image: {e}")
+                logging.error(f"Failed to load report image: {e}", exc_info=True)
                 self._show_placeholder("图片加载失败")
         else:
             self._show_placeholder("暂无报表，点击「刷新报表」生成")
@@ -193,17 +222,18 @@ class HealthDashboard:
     def _show_placeholder(self, text):
         """显示占位文字。"""
         self.report_label.configure(image=None, text=text,
-                                   font=(_F.MAIN, 14), fg=_C.FG_DIM)
+                                   font=_F.BODY_LG, fg=_C.FG_DIM)
 
     def _save_data(self):
         """保存今日健康数据。"""
+        from datetime import datetime
         today = str(date.today())
 
         # 读取现有数据
         data = load_health_data()
 
-        # 构建今日记录
-        record = {}
+        # 构建今日记录，包含时间戳
+        record = {'timestamp': datetime.now().isoformat()}
         for key, entry in self.entries.items():
             val = entry.get().strip()
             if val:
@@ -235,12 +265,17 @@ class HealthDashboard:
 
     def _refresh_image(self):
         """刷新报表图片。"""
+        # 清除旧引用，强制 Tkinter 重新加载图片
+        self.report_image = None
+        # 强制窗口更新
+        self.root.update_idletasks()
         self._load_report_image()
+        self.root.update_idletasks()
 
     def _refresh_report(self):
         """手动刷新报表。"""
         _run_report_script()
-        self.root.after(500, self._refresh_image)
+        self.root.after(1000, self._refresh_image)
         self._show_temp_msg("🔄 正在生成报表...")
 
     def _show_temp_msg(self, msg):
@@ -254,5 +289,10 @@ class HealthDashboard:
     def close(self):
         """关闭窗口。"""
         if self.root:
+            # 解绑鼠标滚轮事件
+            try:
+                self._canvas.unbind_all("<MouseWheel>")
+            except Exception:
+                pass
             self.root.destroy()
             self.root = None

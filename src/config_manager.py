@@ -13,11 +13,12 @@ import threading
 from datetime import date
 
 # Path constants
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
-HEALTH_DATA_FILE = os.path.join(BASE_DIR, "health_data.json")
-JOURNAL_DATA_FILE = os.path.join(BASE_DIR, "journal_data.json")
-LIFE_GAME_FILE = os.path.join(os.path.dirname(BASE_DIR), "life_game.json")
+# JSON 文件放在项目根目录，与 ARCHITECTURE.md 文档一致
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.json")
+HEALTH_DATA_FILE = os.path.join(PROJECT_ROOT, "health_data.json")
+JOURNAL_DATA_FILE = os.path.join(PROJECT_ROOT, "journal_data.json")
+LIFE_GAME_FILE = os.path.join(PROJECT_ROOT, "life_game.json")
 
 SCHEMA_VERSION = 1
 """Current schema version written into health_data and journal_data on save."""
@@ -195,7 +196,7 @@ def save_journal_data(data: dict) -> None:
     _journal_data_store.save(to_save)
 
 
-def check_today_record_status() -> str:
+def check_today_record_status(icon=None, item=None) -> str:
     """返回今日指标菜单项文字。
 
     已有记录 → "今日已记录 ✍"

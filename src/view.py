@@ -21,7 +21,27 @@ def show_reminder_process(message, duration, on_rest, on_snooze, on_close=None,
 def show_health_dashboard():
     """打开健康管理窗口（录入 + 趋势图）。"""
     from health_dashboard import HealthDashboard
-    HealthDashboard().show()
+    import tkinter as tk
+
+    # 创建一个独立隐藏的 Tk 实例作为父窗口
+    # 这样可以避免与主程序 tk_root 的背景冲突，同时不会有额外的可见窗口
+    parent_root = tk.Tk()
+    parent_root.withdraw()
+
+    # 实例化并显示
+    dashboard = HealthDashboard(parent=parent_root)
+    dashboard.show()
+
+    # 窗口关闭时自动销毁父窗口
+    def cleanup():
+        try:
+            parent_root.destroy()
+        except tk.TclError:
+            pass  # 窗口已销毁
+
+    # 绑定销毁事件
+    if dashboard.root:
+        dashboard.root.bind("<Destroy>", lambda e: cleanup())
 
 
 def show_manual_record(on_answer=None, on_reflection_start=None):
