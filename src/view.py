@@ -18,6 +18,12 @@ def show_reminder_process(message, duration, on_rest, on_snooze, on_close=None,
     _active_window.show()
 
 
+def show_health_dashboard():
+    """打开健康管理窗口（录入 + 趋势图）。"""
+    from health_dashboard import HealthDashboard
+    HealthDashboard().show()
+
+
 def show_manual_record(on_answer=None, on_reflection_start=None):
     """托盘菜单或其他来源触发手动记录的入口。"""
     global _active_window

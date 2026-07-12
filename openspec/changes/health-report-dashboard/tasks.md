@@ -2,14 +2,14 @@
 
 ## Task List
 
-- [ ] **[安装依赖]** 在 work_health conda 环境中安装 matplotlib 和 pandas
+- [x] **[安装依赖]** 在 work_health conda 环境中安装 matplotlib 和 pandas
 
   ```bash
   conda activate work_health
   pip install matplotlib pandas
   ```
 
-- [ ] **[scripts/report.py]** 创建独立报告生成脚本
+- [x] **[scripts/report.py]** 创建独立报告生成脚本
 
   - 读取 `src/health_data.json`
   - 提取近30天数据（或全部，取较短）
@@ -20,7 +20,7 @@
   - 图表下方显示统计摘要
   - 创建 scripts/ 目录（若不存在）
 
-- [ ] **[src/health_dashboard.py]** 创建健康管理窗口
+- [x] **[src/health_dashboard.py]** 创建健康管理窗口
 
   - 窗口 900×750，居中，非全屏
   - 上方：今日录入表单（体重/收缩压/舒张压/心率）
@@ -31,13 +31,13 @@
   - 右上角：刷新报表按钮
   - 关闭按钮（×），清理窗口
 
-- [ ] **[src/view.py]** 添加入口函数
+- [x] **[src/view.py]** 添加入口函数
 
   - 新增 `show_health_dashboard()` 函数
   - 导入并实例化 `HealthDashboard`
   - 使用现有的窗口单例模式（防止重复打开）
 
-- [ ] **[src/main.py]** 改造托盘菜单和首次启动逻辑
+- [x] **[src/main.py]** 改造托盘菜单和首次启动逻辑
 
   - `record_health_data_threaded` 改为调用 `show_health_dashboard()`
   - 添加首次启动检查：若 `health_report.png` 不存在，自动生成

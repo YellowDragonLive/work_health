@@ -9,16 +9,8 @@ from logging.handlers import RotatingFileHandler
 from PIL import Image
 from monitor import Monitor
 from config_manager import load_config, save_config, load_health_data, check_today_record_status
-from utils import hide_console, set_autostart
+from utils import hide_console
 
-
-def is_autostart_enabled():
-    """读 config.json 的 autostart 字段，config.json 是真值来源。"""
-    try:
-        cfg = load_config()
-        return bool(cfg.get("autostart", False))
-    except Exception:
-        return False
 
 # ── 日志配置：7天轮转 + 最新在前 ─────────────────────────────────────────────
 
@@ -158,32 +150,9 @@ def select_reflection_music(icon, item):
 
 
 def record_health_data_threaded(icon, item):
-    """在主线程调度整合后的手动录入 GUI。"""
-    from view import show_manual_record
-
-    gui_queue.put(
-        lambda: show_manual_record(
-            on_answer=monitor_app._save_journal_answer,
-            on_reflection_start=monitor_app.on_user_start_reflection
-        )
-    )
-
-
-def toggle_autostart(icon, item):
-    enable = not is_autostart_enabled()
-    # 写 config.json
-    config = load_config()
-    config["autostart"] = enable
-    save_config(config)
-    # 同步注册表
-    set_autostart(enable)
-    logging.info("Autostart toggled. Enabled=%s", enable)
-    try:
-        icon.update_menu()
-    except Exception:
-        logging.debug(
-            "Failed to refresh tray menu after toggling autostart.", exc_info=True
-        )
+    """在主线程打开健康管理窗口。"""
+    from view import show_health_dashboard
+    gui_queue.put(show_health_dashboard)
 
 
 def get_status_text(item):
@@ -207,18 +176,11 @@ def setup_tray():
     menu = pystray.Menu(
         pystray.MenuItem(get_status_text, lambda: None, enabled=False),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem(
-            lambda item: "记录今日指标" + check_today_record_status(),
-            record_health_data_threaded,
-        ),
+        pystray.MenuItem(check_today_record_status, record_health_data_threaded),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("重置并开始工作", lambda icon, item: monitor_app.reset_work()),
         pystray.MenuItem("选择提醒音乐 (A)", select_music),
         pystray.MenuItem("选择反思音乐 (B)", select_reflection_music),
-        pystray.MenuItem(
-            lambda item: "禁用开机自启" if is_autostart_enabled() else "启用开机自启",
-            toggle_autostart,
-        ),
         pystray.MenuItem("退出", on_quit),
     )
     return pystray.Icon("HealthAssistant", image, "久坐助手", menu)
@@ -302,6 +264,24 @@ def main():
 
     # 持久化经过验证/更正的路径
     save_config(config)
+
+    # 首次启动检查：若 health_report.png 不存在，自动生成
+    report_img = os.path.join(ASSETS_DIR, "health_report.png")
+    if not os.path.exists(report_img):
+        import subprocess
+        script_path = os.path.join(BASE_DIR, "scripts", "report.py")
+        lib_path = os.path.join(BASE_DIR, "lib")
+        try:
+            env = os.environ.copy()
+            env["PYTHONPATH"] = lib_path
+            subprocess.Popen(
+                [sys.executable, script_path],
+                env=env,
+                creationflags=subprocess.DETACHED_PROCESS
+            )
+            logging.info("Health report generation triggered on first start.")
+        except Exception as e:
+            logging.warning(f"Failed to trigger initial report generation: {e}")
 
     if is_test_mode:
         logging.info("Starting in TEST MODE: Using 'test' profile from config")

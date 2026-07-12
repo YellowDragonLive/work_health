@@ -196,11 +196,11 @@ def save_journal_data(data: dict) -> None:
 
 
 def check_today_record_status() -> str:
-    """Check whether any health-data entry exists for today.
+    """返回今日指标菜单项文字。
 
-    Returns ``" (已填)"`` if today has at least one record, otherwise
-    ``" (未填!)"``.
+    已有记录 → "今日已记录 ✍"
+    无记录   → "记录今日指标 (未填!)"
     """
     today_str = str(date.today())
     data = load_health_data()
-    return " (已填)" if today_str in data else " (未填!)"
+    return "今日已记录 ✍" if today_str in data else "记录今日指标 (未填!)"
