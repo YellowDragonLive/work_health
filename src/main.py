@@ -5,6 +5,7 @@ import sys
 import time
 import pystray
 import logging
+from logging.handlers import RotatingFileHandler
 from PIL import Image
 from monitor import Monitor
 from config_manager import load_config, save_config, load_health_data, check_today_record_status
@@ -19,15 +20,51 @@ def is_autostart_enabled():
     except Exception:
         return False
 
-# Configure Logging
+# ── 日志配置：7天轮转 + 最新在前 ─────────────────────────────────────────────
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(os.path.dirname(BASE_DIR), "app.log")
-logging.basicConfig(
-    filename=LOG_FILE,
-    level=logging.DEBUG,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    encoding="utf-8",
-)
+_MAX_LINES = 7 * 24 * 60   # 7天 × 24小时 × 60分钟 ≈ 10080 行，留余量取 10080
+
+
+class _HeapLogHandler(RotatingFileHandler):
+    """追加时将新行插入文件顶部，文件最多保留 MAX_LINES 行（近似7天）。"""
+
+    def __init__(self, filename, max_lines=_MAX_LINES, encoding="utf-8"):
+        self._max_lines = max_lines
+        super().__init__(filename, mode="a", encoding=encoding, delay=False)
+
+    def emit(self, record):
+        try:
+            msg = self.format(record) + "\n"
+            lines = []
+            if os.path.exists(self.filename):
+                with open(self.filename, "r", encoding=self.encoding) as f:
+                    lines = f.readlines()
+            # 截断超过上限的旧行
+            if len(lines) >= self._max_lines:
+                lines = lines[: self._max_lines]
+            with open(self.filename, "w", encoding=self.encoding) as f:
+                f.write(msg)
+                f.writelines(lines)
+        except Exception:
+            self.handleError(record)
+
+
+def _setup_logging():
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG)
+    for h in root.handlers[:]:
+        root.removeHandler(h)
+    handler = _HeapLogHandler(LOG_FILE)
+    handler.setLevel(logging.DEBUG)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+    )
+    root.addHandler(handler)
+
+
+_setup_logging()
 
 
 def handle_exception(exc_type, exc_value, exc_traceback):
