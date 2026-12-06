@@ -317,7 +317,7 @@ class Week1Dashboard:
             ).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=4)
 
     def _build_sleep_protocol_strip(self, parent: tk.Frame, summary: dict) -> None:
-        """全天 24 小时昼夜节律动态进度条（自动高亮此刻所处时段 + 含午休与夜间脱屏清单）。"""
+        """血压双峰友好 · 全天 24 小时 6 站动态节律条（自动高亮此刻时段 + 护血管工作强度导航）。"""
         strip = tk.Frame(
             parent,
             bg="#0e1e29",
@@ -332,18 +332,18 @@ class Week1Dashboard:
         nap_start_t = parse_hhmm(summary.get("nap_start_time", "12:45"), dt_time(12, 45))
         nap_end_t = parse_hhmm(summary.get("nap_window_end", "13:55"), dt_time(13, 55))
         calm_t = parse_hhmm(summary.get("calm_time", "20:30"), dt_time(20, 30))
-        bed_t = parse_hhmm(summary.get("target_bedtime", "22:00"), dt_time(22, 0))
         dawn_end_t = parse_hhmm(summary.get("curfew_end", "06:00"), dt_time(6, 0))
 
-        if now_t < dawn_end_t or now_t >= bed_t:
+        # 按人体「晨峰(06:00-09:30) + 黄金稳态(09:30-12:45) + 午休 + 下午稳态(14:00-16:30) + 傍晚降档(16:30-20:30) + 夜间着陆」切分
+        if now_t < dawn_end_t or now_t >= calm_t:
             cur_phase = 5
-        elif now_t >= calm_t:
+        elif now_t >= dt_time(16, 30):
             cur_phase = 4
         elif now_t >= nap_end_t:
             cur_phase = 3
         elif now_t >= nap_start_t:
             cur_phase = 2
-        elif now_t >= dt_time(8, 30):
+        elif now_t >= dt_time(9, 30):
             cur_phase = 1
         else:
             cur_phase = 0
@@ -351,20 +351,29 @@ class Week1Dashboard:
         today_item = summary["history"][-1]
         nap_tag = "✓已午休" if today_item.get("nap_completed") else f"{summary.get('nap_start_time', '12:45')} 午休{summary.get('nap_duration_minutes', 20)}m"
         nodes = [
-            f"🌅 {summary['curfew_end']} 解禁",
-            f"🌿 上午拉伸({summary.get('work_minutes', 35)}m)",
-            f"☁️ {nap_tag}",
-            "🌿 下午拉伸",
-            f"🍵 {summary['calm_time']} 脱屏着陆",
-            f"🌙 {summary['target_bedtime']} 整觉",
+            ("🌅 06:00-09:30 晨峰轻启", C.AMBER),
+            ("⚡ 09:30-12:30 黄金攻坚", C.ACCENT_BRIGHT),
+            (f"☁️ {nap_tag}", NP.INDIGO_SOFT),
+            ("🌿 14:30-16:30 稳态推进", C.ACCENT_BRIGHT),
+            ("🌇 16:30-19:00 傍晚降档", C.AMBER),
+            (f"🌙 {summary['calm_time']}-{summary['target_bedtime']} 脱屏整觉", C.CYAN),
+        ]
+
+        phase_guides = [
+            "💓 晨峰护血管：刚醒血管偏硬，宜轻量梳理、平路散步，把最烧脑的硬骨头留到 09:30 黄金稳态窗",
+            "⚡ 黄金攻坚窗：晨峰已退、血管最稳且前额叶最清醒，集中攻克核心难题（保持 35m 语音拉伸）",
+            "☁️ 午后降压低谷：午餐随餐服 Q10+牛磺酸多维，建议开启 20 分钟黄金午休，14:15 前醒来护夜睡",
+            "🌿 下午稳态窗：午休回血完毕，适合推进常规开发与联调，16:30 起准备温和降档",
+            "🌇 傍晚血压小峰：17:30 后不新开焦躁硬坑，宜做测试验收、收尾整理与轻松散步，给血管松油门",
+            f"🌙 夜间降压深谷：{summary['calm_time']} 茶氨酸 ➔ {summary['bath_time']} 泡脚+颂钵 ➔ {summary['wind_down_time']} 甘氨酸镁(1-2粒)+纸书 ➔ {summary['target_bedtime']} 脱屏整觉",
         ]
 
         row = tk.Frame(strip, bg="#0e1e29")
         row.pack(fill=tk.X)
-        for idx, txt in enumerate(nodes):
+        for idx, (txt, active_bg) in enumerate(nodes):
             is_now = idx == cur_phase
             if is_now:
-                bg = NP.INDIGO_SOFT if idx == 2 else C.ACCENT_BRIGHT
+                bg = active_bg
                 fg = "#041c13"
                 prefix = "▶ "
             elif idx < cur_phase:
@@ -381,16 +390,23 @@ class Week1Dashboard:
                 font=F.SMALL,
                 fg=fg,
                 bg=bg,
-                padx=6,
+                padx=5,
                 pady=3,
-            ).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=3)
+            ).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+        tk.Label(
+            strip,
+            text=phase_guides[cur_phase],
+            font=F.SMALL,
+            fg=C.FG_MAIN,
+            bg="#0e1e29",
+        ).pack(anchor="w", pady=(6, 0))
 
         sub_txt = (
-            f"💊 精简补给链：午间随餐 Q10+牛磺酸多维  |  "
-            f"🌙 {summary['calm_time']} 茶氨酸+备包 ➔ "
+            f"💊 补给链：午间随餐 Q10+牛磺酸多维  |  "
+            f"{summary['calm_time']} 茶氨酸 ➔ "
             f"{summary['bath_time']} 泡脚+颂钵 ➔ "
-            f"{summary['wind_down_time']} 甘氨酸镁(1-2粒)+纸书 ➔ "
-            f"{summary['scan_time']} 免检扫描 ➔ {summary['target_bedtime']} 整觉"
+            f"{summary['wind_down_time']} 甘氨酸镁(1-2粒)+纸书 ➔ {summary['target_bedtime']} 整觉"
         )
         tk.Label(
             strip,
@@ -398,7 +414,7 @@ class Week1Dashboard:
             font=F.SMALL,
             fg=C.FG_SUB,
             bg="#0e1e29",
-        ).pack(anchor="w", pady=(6, 0))
+        ).pack(anchor="w", pady=(3, 0))
 
     def _build_eeg_sentinel_bar(self, parent: tk.Frame) -> None:
         """一次性构建脑电哨兵状态条固定控件骨架，后续仅原地 .configure() 刷新（零闪烁、不丢按钮点击）。"""
