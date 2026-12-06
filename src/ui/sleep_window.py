@@ -568,7 +568,7 @@ class MorningCheckinDialog:
 
         tk.Label(
             body,
-            text=f"锁屏上床做完冥想后，昨晚您大约几点真正入睡？\n（目标窗口：{self.target_bedtime} · 诚实点击只需 1 秒）",
+            text=f"昨晚几点做到「脱屏上床静默（不再看屏幕）」？\n（只考核可控的脱屏上床行为，不惩罚偶发难入睡 · 目标 {self.target_bedtime}）",
             font=F.BODY,
             fg=DC.FG_SUB,
             bg=DC.BG_CARD,
@@ -579,9 +579,9 @@ class MorningCheckinDialog:
         btn_row.pack(fill=tk.X)
 
         options = [
-            (f"🌟 {self.target_bedtime} 顺势入睡", "on_time", DC.ACCENT_BRIGHT, "#041c13"),
-            ("🌙 23:00 前入睡", "slightly_late", DC.AMBER, "#1f1202"),
-            ("🦉 23:00 后才睡", "late", DC.BG_STEP_IDLE, DC.FG_MAIN),
+            ("🌟 22:15 前已脱屏上床", "on_time", DC.ACCENT_BRIGHT, "#041c13"),
+            ("🌙 23:00 前脱屏上床", "slightly_late", DC.AMBER, "#1f1202"),
+            ("🦉 23:00 后仍在刷屏熬夜", "late", DC.BG_STEP_IDLE, DC.FG_MAIN),
         ]
 
         for label, tier, bg_col, fg_col in options:
