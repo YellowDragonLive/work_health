@@ -101,6 +101,7 @@ class HealthScheduler:
             self.work_total_sec = 45
             self.stretch_duration_sec = 30
             self.stretch_snooze_sec = 20
+            self.stretch_quick_snooze_sec = 10
             self.idle_reset_sec = 120
             self.pre_alert_sec = 10
             self.nap_duration_sec = 20
@@ -110,6 +111,7 @@ class HealthScheduler:
             self.work_total_sec = int(stretch_cfg.get("work_minutes", 35)) * 60
             self.stretch_duration_sec = int(stretch_cfg.get("stretch_seconds", 180))
             self.stretch_snooze_sec = int(stretch_cfg.get("snooze_minutes", 5)) * 60
+            self.stretch_quick_snooze_sec = max(15, int(stretch_cfg.get("quick_snooze_seconds", 60)))
             self.idle_reset_sec = int(stretch_cfg.get("idle_pause_seconds", 900))
             self.pre_alert_sec = max(0, int(stretch_cfg.get("pre_alert_seconds", 30)))
             self.nap_duration_sec = max(60, int(nap_cfg.get("duration_minutes", 20)) * 60)
@@ -497,6 +499,7 @@ class HealthScheduler:
                         "is_eeg_firefight": True,
                         "eeg_strain": eeg_status["strain"],
                         "eeg_retro_15m": self._get_eeg_retro_payload(15.0),
+                        "quick_snooze_seconds": int(self.stretch_quick_snooze_sec),
                         "emergency_resets_left": max(0, emergency_max - emergency_used),
                         "emergency_resets_max": emergency_max,
                     },
@@ -595,6 +598,7 @@ class HealthScheduler:
                 "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
                 "target_bedtime": self.cfg["sleep"]["target_bedtime"],
                 "eeg_retro_15m": self._get_eeg_retro_payload(15.0),
+                "quick_snooze_seconds": int(self.stretch_quick_snooze_sec),
                 "emergency_resets_left": max(0, emergency_max - emergency_used),
                 "emergency_resets_max": emergency_max,
             },
@@ -756,15 +760,16 @@ class HealthScheduler:
                 logging.info("已通过 30s 预告胶囊推迟拉伸 %d 秒", self.stretch_snooze_sec)
 
     def on_stretch_snoozed(self) -> None:
+        """全屏拉伸窗 Esc 短暂紧急操作放行（默认 60 秒，不复弹 30 秒预告胶囊，防陷入 5 分钟连环续杯）。"""
         with self._lock:
             try:
                 self._eeg_firefight_cooldown_until = max(
                     self._eeg_firefight_cooldown_until,
-                    self.mono_fn() + float(self.stretch_snooze_sec),
+                    self.mono_fn() + float(self.stretch_quick_snooze_sec),
                 )
                 eeg_cfg = self.cfg.get("eeg", {})
                 if bool(eeg_cfg.get("enabled", True)):
-                    snooze_mins = max(1, int(round(self.stretch_snooze_sec / 60.0)))
+                    snooze_mins = max(1, int(round(self.stretch_quick_snooze_sec / 60.0)))
                     ok = notify_eeg_sentinel(
                         "snooze",
                         host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
@@ -772,18 +777,19 @@ class HealthScheduler:
                         minutes=snooze_mins,
                     )
                     if ok:
-                        logging.info("已同步通知脑电哨兵免打扰推迟 %d 分钟", snooze_mins)
+                        logging.info("已同步通知脑电哨兵短暂放行 %d 分钟", snooze_mins)
             except Exception:
                 logging.error("处理拉伸推迟联动异常", exc_info=True)
             finally:
                 self._flow_deferred_sec = 0.0
                 self._pause_wait_sec = 0.0
-                self._pre_alert_sent_for_cycle = False
+                # 60 秒短暂操作期内不再重复弹出 30 秒预告胶囊，到点干脆恢复拉伸
+                self._pre_alert_sent_for_cycle = True
                 self._active_is_firefight = False
                 self._clear_away_tracking_locked()
-                self.work_remaining_sec = float(self.stretch_snooze_sec)
+                self.work_remaining_sec = float(self.stretch_quick_snooze_sec)
                 self.active_modal = None
-                logging.info("拉伸提醒已推迟 %d 秒", self.stretch_snooze_sec)
+                logging.info("已启用短暂紧急操作放行 %d 秒", self.stretch_quick_snooze_sec)
 
     def on_stretch_emergency_reset(self, routine_id: str) -> None:
         """紧急跳过本轮并重置整轮久坐倒计时（每日限 3 次，不点亮今日勋章）。"""

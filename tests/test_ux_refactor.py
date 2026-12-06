@@ -502,11 +502,12 @@ def test_away_edge_cases_short_sleep_no_double_count_and_modal_isolation(tmp_pat
     assert sched._away_accumulated_sec == 600.0
     assert int(sched.work_remaining_sec) == total - 1200
 
-    # 2. 模态结束/推迟必须清空离席累计，防止刚点「推迟5m」后被残留离席秒冲回 35m
+    # 2. 模态结束/推迟必须清空离席累计，且全屏 Esc 短暂放行精准为 60s（不复弹 30s 预告胶囊）
     sched.trigger_stretch_now()
     sched.on_stretch_snoozed()
     assert sched._away_accumulated_sec == 0.0
-    assert int(sched.work_remaining_sec) == sched.stretch_snooze_sec
+    assert int(sched.work_remaining_sec) == 60
+    assert sched._pre_alert_sent_for_cycle is True
 
     # 3. 离席后微抖爬升期（idle=10s）若恰巧进入 22:01 睡前红线，绝不阻断 SLEEP_BEDTIME 拦截
     idle_val[0] = 120.0

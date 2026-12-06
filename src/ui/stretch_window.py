@@ -36,6 +36,7 @@ class StretchSessionWindow:
         is_eeg_firefight: bool = False,
         eeg_retro_15m: Optional[Dict[str, Any]] = None,
         idle_provider: Callable[[], float] = get_idle_seconds,
+        quick_snooze_seconds: int = 60,
         emergency_resets_left: int = 0,
         emergency_resets_max: int = 3,
     ):
@@ -55,6 +56,7 @@ class StretchSessionWindow:
         self.is_eeg_firefight = bool(is_eeg_firefight)
         self.eeg_retro_15m = eeg_retro_15m if isinstance(eeg_retro_15m, dict) else {}
         self._idle_provider = idle_provider
+        self.quick_snooze_seconds = max(15, int(quick_snooze_seconds))
         self.emergency_resets_left = max(0, int(emergency_resets_left))
         self.emergency_resets_max = max(1, int(emergency_resets_max))
 
@@ -483,7 +485,7 @@ class StretchSessionWindow:
 
         btn_snooze = tk.Button(
             btn_box,
-            text="⏰  手头正忙，5 分钟后再提醒  (Esc)",
+            text=f"⚡  短暂紧急操作，{self.quick_snooze_seconds} 秒后继续拉伸  (Esc)",
             command=self._close_with_snooze,
             font=F.BTN_SUB,
             fg=C.FG_SUB,

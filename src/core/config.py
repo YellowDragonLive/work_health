@@ -140,6 +140,7 @@ DEFAULT_CONFIG = {
         "stretch_seconds": 180,
         "pre_alert_seconds": 30,
         "snooze_minutes": 5,
+        "quick_snooze_seconds": 60,
         "daily_target": 5,
         "idle_pause_seconds": 900,
     },

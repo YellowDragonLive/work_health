@@ -298,6 +298,7 @@ class WorkHealthApp:
                     eeg_listener=self.scheduler.eeg_listener,
                     is_eeg_firefight=bool(payload.get("is_eeg_firefight", False)),
                     eeg_retro_15m=payload.get("eeg_retro_15m"),
+                    quick_snooze_seconds=int(payload.get("quick_snooze_seconds", 60)),
                     emergency_resets_left=int(payload.get("emergency_resets_left", 0)),
                     emergency_resets_max=int(payload.get("emergency_resets_max", 3)),
                 )
