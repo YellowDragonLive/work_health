@@ -1,370 +1,479 @@
-import queue
-import threading
+"""Work Health v3.0 应用主入口（首月框架 · 第一周『驯象整觉 22:00~06:00 + 语音拉伸』筑基版）。"""
+
 import os
-import sys
-import time
-import pystray
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import logging
-from logging.handlers import RotatingFileHandler
-from PIL import Image
-from monitor import Monitor
-from config_manager import load_config, save_config, load_health_data, check_today_record_status
-from utils import hide_console
+import queue
+import sys
+import threading
+import tkinter as tk
+from typing import Any, Dict, Optional
+
+import pystray
+from PIL import Image, ImageDraw
+
+from core.config import ASSETS_DIR, HEAVY_SCAN_VOICE_SCRIPT
+from core.media import BgmPlayer, VoiceAnnouncer
+from core.runtime import (
+    acquire_singleton_socket,
+    hide_console_if_needed,
+    is_autostart_enabled,
+    set_autostart,
+    setup_logging,
+)
+from core.store import HabitRepository, repo
+from engine.scheduler import HealthScheduler
+from ui.nap_window import (
+    NapSessionWindow,
+    dismiss_active_pre_alert,
+    show_nap_prompt_toast,
+    show_stretch_pre_alert_toast,
+)
+from ui.sleep_window import (
+    BedtimeFullscreenWindow,
+    MorningCheckinDialog,
+    show_bath_toast,
+    show_calm_toast,
+    show_scan_toast,
+    show_wind_down_toast,
+)
+from ui.stretch_window import StretchSessionWindow
+from ui.week1_board import open_week1_dashboard
 
 
-# ── 日志配置：7天轮转 + 最新在前 ─────────────────────────────────────────────
+class WorkHealthApp:
+    """组装主线程 Tkinter 事件泵、双轨调度器、中文语音引擎与系统托盘。"""
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-LOG_FILE = os.path.join(os.path.dirname(BASE_DIR), "app.log")
-_MAX_LINES = 7 * 24 * 60   # 7天 × 24小时 × 60分钟 ≈ 10080 行，留余量取 10080
+    def __init__(self, repository: HabitRepository, test_mode: bool = False):
+        self.repo = repository
+        self.test_mode = test_mode
+        self.cfg = self.repo.load_config()
 
+        self.gui_queue: "queue.Queue[tuple[str, Dict[str, Any]]]" = queue.Queue()
+        self.tk_root: Optional[tk.Tk] = None
+        self.tray_icon: Optional[pystray.Icon] = None
+        self._quitting: bool = False
 
-class _HeapLogHandler(RotatingFileHandler):
-    """追加时将新行插入文件顶部，文件最多保留 MAX_LINES 行（近似7天）。"""
-
-    def __init__(self, filename, max_lines=_MAX_LINES, encoding="utf-8"):
-        self._max_lines = max_lines
-        super().__init__(filename, mode="a", encoding=encoding, delay=False)
-
-    def emit(self, record):
-        try:
-            msg = self.format(record) + "\n"
-            lines = []
-            if os.path.exists(self.filename):
-                with open(self.filename, "r", encoding=self.encoding) as f:
-                    lines = f.readlines()
-            # 截断超过上限的旧行
-            if len(lines) >= self._max_lines:
-                lines = lines[: self._max_lines]
-            with open(self.filename, "w", encoding=self.encoding) as f:
-                f.write(msg)
-                f.writelines(lines)
-        except Exception:
-            self.handleError(record)
-
-
-def _setup_logging():
-    root = logging.getLogger()
-    root.setLevel(logging.DEBUG)
-    for h in root.handlers[:]:
-        root.removeHandler(h)
-    handler = _HeapLogHandler(LOG_FILE)
-    handler.setLevel(logging.DEBUG)
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-    )
-    root.addHandler(handler)
-
-
-_setup_logging()
-
-
-def handle_exception(exc_type, exc_value, exc_traceback):
-    if issubclass(exc_type, KeyboardInterrupt):
-        sys.__excepthook__(exc_type, exc_value, exc_traceback)
-        return
-    logging.error("Uncaught exception", exc_info=(exc_type, exc_value, exc_traceback))
-
-
-sys.excepthook = handle_exception
-logging.info("--- Application Started ---")
-
-ASSETS_DIR = os.path.join(BASE_DIR, "assets")
-monitor_app = None
-tk_root = None
-gui_queue = queue.Queue()  # 主线程 GUI 任务队列
-
-
-def on_quit(icon, item):
-    global monitor_app
-    logging.info("User quit.")
-    icon.stop()
-    if monitor_app:
-        monitor_app.stop()
-    # 安全地关闭主线程 Tk 根窗口
-    if tk_root:
-        tk_root.after(0, tk_root.destroy)
-
-
-def select_music(icon, item):
-    """通过队列在主线程打开文件选择对话框。"""
-    done_event = threading.Event()
-    result = {}
-
-    def do_select():
-        from tkinter import filedialog
-
-        file_path = filedialog.askopenfilename(
-            parent=tk_root,
-            title="选择提醒音乐",
-            filetypes=[("音乐文件", "*.mp3 *.wav"), ("所有文件", "*.*")],
+        voice_cfg = self.cfg.get("voice", {})
+        self.voice = VoiceAnnouncer(
+            enabled=bool(voice_cfg.get("enabled", True)),
+            rate=int(voice_cfg.get("rate", 0)),
+            volume=int(voice_cfg.get("volume", 95)),
         )
-        result["path"] = file_path
-        done_event.set()
 
-    gui_queue.put(do_select)
-    done_event.wait()
-
-    file_path = result.get("path", "")
-    if file_path:
-        if monitor_app.audio.set_music(file_path):
-            config = load_config()
-            if "audio" not in config: config["audio"] = {}
-            config["audio"]["reminder_rest_path"] = file_path
-            monitor_app.music_path = file_path # 同步到 monitor
-            save_config(config)
-            logging.info(f"Music updated to: {file_path}")
-
-
-def select_reflection_music(icon, item):
-    """通过队列在主线程打开文件选择对话框（针对反思背景音乐）。"""
-    done_event = threading.Event()
-    result = {}
-
-    def do_select():
-        from tkinter import filedialog
-
-        file_path = filedialog.askopenfilename(
-            parent=tk_root,
-            title="选择反思/问答背景音乐",
-            filetypes=[("音乐文件", "*.mp3 *.wav"), ("所有文件", "*.*")],
+        audio_cfg = self.cfg.get("audio", {})
+        self.bgm = BgmPlayer(
+            enabled=bool(audio_cfg.get("bgm_enabled", True)),
+            volume=float(audio_cfg.get("volume", 0.18)),
+            custom_path=audio_cfg.get("reminder_bgm_path"),
+            surprise_dir=audio_cfg.get("surprise_dir"),
         )
-        result["path"] = file_path
-        done_event.set()
+        # 广播级语音闪避接线：语音教练开口瞬间平滑压低背景原声/颂钵，播毕自动丝滑回升
+        self.voice.set_speaking_callback(self.bgm.set_ducked)
 
-    gui_queue.put(do_select)
-    done_event.wait()
+        self.scheduler = HealthScheduler(
+            repository=self.repo,
+            ui_dispatcher=self.enqueue_ui_event,
+            test_mode=self.test_mode,
+        )
 
-    file_path = result.get("path", "")
-    if file_path:
-        # 我们不在这里直接 play，只更新配置和 monitor 状态
-        config = load_config()
-        if "audio" not in config: config["audio"] = {}
-        config["audio"]["reflection_path"] = file_path
-        if monitor_app:
-            monitor_app.reflection_music_path = file_path
-        save_config(config)
-        logging.info(f"Reflection music updated to: {file_path}")
+    def enqueue_ui_event(self, event_type: str, payload: Dict[str, Any]) -> None:
+        self.gui_queue.put((event_type, payload))
 
+    def _load_tray_image(self) -> Image.Image:
+        icon_path = os.path.join(ASSETS_DIR, "icon.png")
+        if os.path.exists(icon_path):
+            try:
+                return Image.open(icon_path)
+            except Exception:
+                pass
+        img = Image.new("RGBA", (64, 64), (6, 16, 23, 255))
+        draw = ImageDraw.Draw(img)
+        draw.ellipse((8, 8, 56, 56), fill=(16, 185, 129, 255))
+        draw.ellipse((20, 20, 44, 44), fill=(6, 16, 23, 255))
+        return img
 
-
-
-def record_health_data_threaded(icon, item):
-    """在主线程打开健康管理窗口。"""
-    from view import show_health_dashboard
-    gui_queue.put(show_health_dashboard)
-
-
-def get_status_text(item):
-    if not monitor_app:
-        return "启动中..."
-    mins, secs = divmod(int(monitor_app.work_time_remaining), 60)
-    state_map = {
-        "WORK": "工作中",
-        "PROMPT": "提醒中",
-        "BREAK": "休息中",
-        "SNOOZE": "已推迟",
-    }
-    state_text = state_map.get(monitor_app.state, monitor_app.state)
-    mode_suffix = " [🌞晨间]" if monitor_app.mode_name == "morning_routine" else ""
-    return f"状态: {state_text}{mode_suffix} | 剩余: {mins:02d}:{secs:02d} | 已完成: {monitor_app.completed_rounds} 轮"
-
-
-def setup_tray():
-    icon_path = os.path.join(ASSETS_DIR, "icon.png")
-    image = Image.open(icon_path)
-    menu = pystray.Menu(
-        pystray.MenuItem(get_status_text, lambda: None, enabled=False),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem(check_today_record_status, record_health_data_threaded),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("重置并开始工作", lambda icon, item: monitor_app.reset_work()),
-        pystray.MenuItem("选择提醒音乐 (A)", select_music),
-        pystray.MenuItem("选择反思音乐 (B)", select_reflection_music),
-        pystray.MenuItem("退出", on_quit),
-    )
-    return pystray.Icon("HealthAssistant", image, "久坐助手", menu)
-
-
-def main():
-    global monitor_app, tk_root
-    import socket
-    import tkinter as tk
-    import sys
-
-    is_test_mode = "--test" in sys.argv
-
-    # 抢占式单例锁：使用 WMIC 彻底清理系统中所有运行 main.py 的旧实例
-    from utils import force_kill_all_instances
-    force_kill_all_instances()
-
-    try:
-        lock_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        lock_socket.bind(("127.0.0.1", 45678))
-    except socket.error:
-        # 如果依然失败，进行最后的暴利清理并重试一次
-        logging.warning("Initial bind failed, retrying brute-force cleanup...")
-        force_kill_all_instances()
-        try:
-            lock_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            lock_socket.bind(("127.0.0.1", 45678))
-        except socket.error:
-            logging.error("无法启动：即使经过强力清理，单例端口 45678 仍被占用。")
-            os._exit(0)
-
-    config = load_config()
-
-    # 启动时同步注册表：config.json 的 autostart 字段驱动注册表
-    if config.get("autostart", False):
-        set_autostart(True)
-
-    # 确保 audio 配置结构存在
-    if "audio" not in config:
-        config["audio"] = {
-            "reminder_rest_path": None,
-            "reflection_path": None,
-            "volume": 0.3
-        }
-
-    # 音乐路径发现逻辑
-    # 音乐路径发现与纠正逻辑
-    root_dir = os.path.dirname(BASE_DIR)
-    audio_cfg = config["audio"]
-
-    def resolve_audio_path(cfg_key, default_filename):
-        current_p = audio_cfg.get(cfg_key)
-        # 如果路径为空，或路径不合法且非绝对路径
-        if not current_p or not os.path.exists(current_p):
-            potential_p = os.path.join(root_dir, current_p if current_p else default_filename)
-            if os.path.exists(potential_p):
-                logging.info(f"Resolved audio path for {cfg_key}: {potential_p}")
-                audio_cfg[cfg_key] = potential_p
+    def _format_tray_status(self, _item: Any = None) -> str:
+        snap = self.scheduler.get_status_snapshot()
+        mins, secs = divmod(snap["work_remaining_sec"], 60)
+        prefix = "⏸️ 已暂停" if snap["manual_paused"] else f"🌿 距拉伸 {mins:02d}:{secs:02d}"
+        eeg = snap.get("eeg", {})
+        eeg_prefix = ""
+        if eeg.get("wearing_active"):
+            st = eeg.get("state", "")
+            strain = float(eeg.get("strain", 0.0) or 0.0)
+            if st == "cooling_recovery":
+                eeg_prefix = f"🔥熔断({strain:.0f}) | "
+            elif st == "flow_green":
+                eeg_prefix = f"🧠绿区({strain:.0f}) | "
             else:
-                # 尝试使用硬编码的默认文件名
-                fallback_p = os.path.join(root_dir, default_filename)
-                if os.path.exists(fallback_p):
-                    logging.info(f"Fallback to default audio path for {cfg_key}: {fallback_p}")
-                    audio_cfg[cfg_key] = fallback_p
-                else:
-                    logging.warning(f"Could not find music file for {cfg_key}: {default_filename}")
+                eeg_prefix = f"🧠在岗({strain:.0f}) | "
+        return f"{eeg_prefix}{prefix} | 今日 {snap['stretch_done']}/{snap['stretch_target']} | 🌙{snap['target_bedtime']}锁屏"
 
-    resolve_audio_path("reminder_rest_path", "Bonus Track04.炎と永远——罗德岛战记1OP.mp3")
-    resolve_audio_path("reflection_path", "17.Tune the rainbow——翼神传说多元变奏曲.mp3")
+    def _toggle_voice(self, _icon: Any, _item: Any) -> None:
+        cfg = self.repo.load_config()
+        new_state = not bool(cfg.get("voice", {}).get("enabled", True))
+        cfg.setdefault("voice", {})["enabled"] = new_state
+        self.repo.save_config(cfg)
+        self.cfg = cfg
+        self.voice.update_settings(
+            enabled=new_state,
+            rate=int(cfg["voice"].get("rate", 0)),
+            volume=int(cfg["voice"].get("volume", 95)),
+        )
+        if new_state:
+            self.voice.speak("语音播报引导已开启。")
 
-    # 视频路径解析（与音频类似的逻辑）
-    video_cfg = config.get("video", {})
-    video_path = video_cfg.get("rest_path")
-    if video_path and not os.path.exists(video_path):
-        potential_video = os.path.join(root_dir, video_path)
-        if os.path.exists(potential_video):
-            logging.info(f"Resolved video path: {potential_video}")
-            video_cfg["rest_path"] = potential_video
+    def _toggle_eeg(self, _icon: Any, _item: Any) -> None:
+        cfg = self.repo.load_config()
+        new_state = not bool(cfg.get("eeg", {}).get("enabled", True))
+        cfg.setdefault("eeg", {})["enabled"] = new_state
+        self.repo.save_config(cfg)
+        self.cfg = cfg
+        self.scheduler.reload_config()
+
+    def _toggle_pause(self, _icon: Any, _item: Any) -> None:
+        snap = self.scheduler.get_status_snapshot()
+        self.scheduler.set_manual_pause(not snap["manual_paused"])
+
+    def _toggle_sleep_ambient(self, _icon: Any, _item: Any) -> None:
+        if self.bgm.is_sleep_ambient_playing():
+            self.bgm.stop_sleep_ambient(fade_ms=1500)
         else:
-            logging.warning(f"Could not find video file: {video_path}")
+            self.bgm.play_sleep_ambient_loop(auto_stop_minutes=75)
 
-    # 持久化经过验证/更正的路径
-    save_config(config)
+    def _toggle_autostart(self, _icon: Any, _item: Any) -> None:
+        set_autostart(not is_autostart_enabled())
 
-    # 首次启动检查：若 health_report.png 不存在，自动生成
-    report_img = os.path.join(ASSETS_DIR, "health_report.png")
-    if not os.path.exists(report_img):
-        import subprocess
-        script_path = os.path.join(BASE_DIR, "scripts", "report.py")
-        lib_path = os.path.join(BASE_DIR, "lib")
+    def _build_tray_menu(self) -> pystray.Menu:
+        return pystray.Menu(
+            pystray.MenuItem(self._format_tray_status, None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "📊 打开首周筑基看板 (睡眠×拉伸)",
+                lambda _i, _m: self.enqueue_ui_event("OPEN_DASHBOARD", {}),
+                default=True,
+            ),
+            pystray.MenuItem(
+                "🧘 立即开始语音拉伸",
+                lambda _i, _m: self.scheduler.trigger_stretch_now(),
+            ),
+            pystray.MenuItem(
+                "😴 开启 20 分钟黄金午休 (Power Nap)",
+                lambda _i, _m: self.scheduler.trigger_nap_now(),
+            ),
+            pystray.MenuItem(
+                "🌙 预览 22:00 驯象锁屏守护",
+                lambda _i, _m: self.scheduler.trigger_bedtime_preview(),
+            ),
+            pystray.MenuItem(
+                "🎧 播报睡前「沉重感扫描」引导",
+                lambda _i, _m: self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2),
+            ),
+            pystray.MenuItem(
+                "🔔 晚间 Delta 颂钵助眠音 (21:00自动循环)",
+                self._toggle_sleep_ambient,
+                checked=lambda _item: self.bgm.is_sleep_ambient_playing(),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "🔊 中文语音引导播报",
+                self._toggle_voice,
+                checked=lambda _item: self.voice.enabled,
+            ),
+            pystray.MenuItem(
+                "🧠 允许佩戴头环时接管休息调度",
+                self._toggle_eeg,
+                checked=lambda _item: bool(self.cfg.get("eeg", {}).get("enabled", True)),
+            ),
+            pystray.MenuItem(
+                "⏸️ 暂停日间久坐计时",
+                self._toggle_pause,
+                checked=lambda _item: self.scheduler.manual_paused,
+            ),
+            pystray.MenuItem(
+                "🚀 开机自动启动",
+                self._toggle_autostart,
+                checked=lambda _item: is_autostart_enabled(),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("❌ 退出程序", self._on_quit_clicked),
+        )
+
+    def _process_gui_queue(self) -> None:
+        if self._quitting or self.tk_root is None:
+            return
         try:
-            env = os.environ.copy()
-            env["PYTHONPATH"] = lib_path
-            subprocess.Popen(
-                [sys.executable, script_path],
-                env=env,
-                creationflags=subprocess.DETACHED_PROCESS
-            )
-            logging.info("Health report generation triggered on first start.")
-        except Exception as e:
-            logging.warning(f"Failed to trigger initial report generation: {e}")
-
-    if is_test_mode:
-        logging.info("Starting in TEST MODE: Using 'test' profile from config")
-        # 从配置中读取测试参数，若无则使用默认 0.1
-        test_cfg = config.get("pomodoro", {}).get("test", {"work_duration": 0.1, "rest_duration": 0.1})
-        config["pomodoro"] = {
-            "default": test_cfg,
-            "morning_routine": {"enabled": False}  # 测试模式下禁用其他时间策略干扰
-        }
-
-    # Monitor 子线程，传入 gui_queue 供弹窗调度
-    monitor_app = Monitor(
-        ASSETS_DIR,
-        config=config,
-        gui_queue=gui_queue,
-    )
-
-    # 检查是否有时间模拟请求
-    for i, arg in enumerate(sys.argv):
-        if arg == "--mock-hour" and i + 1 < len(sys.argv):
-            try:
-                from datetime import time as dt_time
-                mock_h = int(sys.argv[i+1])
-                monitor_app.virtual_time = dt_time(mock_h, 0)
-                monitor_app._refresh_durations() # 立即触发一次刷新
-                logging.info(f"Time Simulation Active: Set to {mock_h}:00")
-            except Exception as e:
-                logging.error(f"Failed to set mock hour: {e}")
-
-    threading.Thread(target=monitor_app.run, daemon=True).start()
-
-    # 托盘图标在子线程运行（detached），主线程留给 Tkinter
-    icon = setup_tray()
-    icon.run_detached()
-    logging.info("Tray icon started (detached).")
-
-    # 托盘状态刷新线程
-    def refresh_loop():
-        while monitor_app.running:
-            try:
-                icon.title = get_status_text(None)
-                icon.update_menu()
-                time.sleep(1)
-            except Exception as e:
-                logging.warning(f"Tray refresh loop error: {e}", exc_info=True)
-                time.sleep(5)  # Back off on repeated errors
-
-    threading.Thread(target=refresh_loop, daemon=True).start()
-
-    # 每日提醒通知
-    from datetime import date
-
-    if str(date.today()) not in load_health_data():
-        icon.notify("Master, 别忘了记录今天的体重和血压哦！", "每日健康提醒")
-
-    # ===== 主线程：Tkinter 消息泵 =====
-    tk_root = tk.Tk()
-    tk_root.withdraw()  # 隐藏根窗口，仅作为 Toplevel 的父窗口和消息泵
-    tk_root.title("HealthAssistant_Root")
-
-    def process_gui_queue():
-        """主线程定期轮询 GUI 任务队列并执行。"""
-        try:
-            while True:
-                task = gui_queue.get_nowait()
-                try:
-                    task()
-                except Exception as e:
-                    logging.error(f"GUI task error: {e}", exc_info=True)
+            while not self._quitting:
+                event_type, payload = self.gui_queue.get_nowait()
+                self._dispatch_on_main_thread(event_type, payload)
         except queue.Empty:
             pass
-        # 100ms 后再次检查
-        tk_root.after(100, process_gui_queue)
+        except Exception:
+            logging.error("处理主线程 GUI 事件异常", exc_info=True)
+        if not self._quitting and self.tk_root is not None:
+            try:
+                if self.tk_root.winfo_exists():
+                    self.tk_root.after(200, self._process_gui_queue)
+            except tk.TclError:
+                pass
 
-    tk_root.after(100, process_gui_queue)
-    logging.info("Main thread entering Tkinter mainloop.")
-    tk_root.mainloop()
-    logging.info("Tkinter mainloop exited. Application stopping.")
+    def _dispatch_on_main_thread(self, event_type: str, payload: Dict[str, Any]) -> None:
+        assert self.tk_root is not None
+        if event_type == "OPEN_DASHBOARD":
+            open_week1_dashboard(
+                parent=self.tk_root,
+                repo=self.repo,
+                voice=self.voice,
+                on_trigger_stretch=self.scheduler.trigger_stretch_now,
+                on_trigger_bedtime=self.scheduler.trigger_bedtime_preview,
+                eeg_listener=self.scheduler.eeg_listener,
+                on_trigger_nap=self.scheduler.trigger_nap_now,
+                get_status_snapshot=self.scheduler.get_status_snapshot,
+            )
+
+        elif event_type == "STRETCH_PRE_ALERT":
+            show_stretch_pre_alert_toast(
+                parent=self.tk_root,
+                seconds_left=int(payload.get("seconds_left", 30)),
+                routine_title=str(payload.get("routine_title", "语音拉伸")),
+                snooze_minutes=int(payload.get("snooze_minutes", 5)),
+                on_start_now=self.scheduler.trigger_stretch_now,
+                on_snooze=self.scheduler.on_stretch_pre_alert_snoozed,
+            )
+
+        elif event_type == "NAP_PROMPT":
+            show_nap_prompt_toast(
+                parent=self.tk_root,
+                start_time=str(payload.get("start_time", "12:45")),
+                window_end=str(payload.get("window_end", "13:55")),
+                duration_minutes=int(payload.get("duration_minutes", 20)),
+                snooze_minutes=int(payload.get("snooze_minutes", 15)),
+                voice=self.voice,
+                on_start_nap=self.scheduler.trigger_nap_now,
+                on_snooze_nap=self.scheduler.on_nap_snoozed,
+                on_skip_nap=self.scheduler.on_nap_skipped,
+            )
+
+        elif event_type == "NAP_SESSION":
+            epoch = payload.get("modal_epoch")
+            if not self.scheduler.is_modal_epoch_current("NAP", epoch):
+                return
+            try:
+                dismiss_active_pre_alert()
+                nap_win = NapSessionWindow(
+                    parent=self.tk_root,
+                    duration_sec=int(payload.get("duration_sec", 1200)),
+                    target_bedtime=str(payload.get("target_bedtime", "22:00")),
+                    voice=self.voice,
+                    bgm=self.bgm,
+                    on_finish=self.scheduler.on_nap_finished,
+                )
+                nap_win.show()
+            except Exception:
+                self.scheduler.abort_active_modal("NAP", epoch)
+                raise
+
+        elif event_type == "STRETCH_SESSION":
+            epoch = payload.get("modal_epoch")
+            if not self.scheduler.is_modal_epoch_current("STRETCH", epoch):
+                return
+            try:
+                win = StretchSessionWindow(
+                    parent=self.tk_root,
+                    routine=payload["routine"],
+                    duration_sec=payload["duration_sec"],
+                    stretch_done=payload["stretch_done"],
+                    stretch_target=payload["stretch_target"],
+                    target_bedtime=payload["target_bedtime"],
+                    voice=self.voice,
+                    bgm=self.bgm,
+                    on_finish=self.scheduler.on_stretch_finished,
+                    on_snooze=self.scheduler.on_stretch_snoozed,
+                    on_emergency_reset=self.scheduler.on_stretch_emergency_reset,
+                    eeg_listener=self.scheduler.eeg_listener,
+                    is_eeg_firefight=bool(payload.get("is_eeg_firefight", False)),
+                    eeg_retro_15m=payload.get("eeg_retro_15m"),
+                    emergency_resets_left=int(payload.get("emergency_resets_left", 0)),
+                    emergency_resets_max=int(payload.get("emergency_resets_max", 3)),
+                )
+                win.show()
+            except Exception:
+                self.scheduler.abort_active_modal("STRETCH", epoch)
+                raise
+
+        elif event_type == "SLEEP_CALM":
+            show_calm_toast(
+                parent=self.tk_root,
+                calm_time=payload["calm_time"],
+                bath_time=payload["bath_time"],
+                voice=self.voice,
+                on_early_lock=self.scheduler.trigger_bedtime_preview,
+            )
+
+        elif event_type == "SLEEP_BATH":
+            # 21:00 脱屏泡脚节点自动启动低音量 Delta 颂钵循环外放（22:15 自动渐隐停止）
+            self.bgm.play_sleep_ambient_loop(auto_stop_minutes=75)
+            show_bath_toast(
+                parent=self.tk_root,
+                bath_time=payload["bath_time"],
+                wind_down_time=payload["wind_down_time"],
+                voice=self.voice,
+                on_early_lock=self.scheduler.trigger_bedtime_preview,
+            )
+
+        elif event_type == "SLEEP_WIND_DOWN":
+            show_wind_down_toast(
+                parent=self.tk_root,
+                wind_down_time=payload["wind_down_time"],
+                target_bedtime=payload["target_bedtime"],
+                voice=self.voice,
+                on_early_lock=self.scheduler.trigger_bedtime_preview,
+            )
+
+        elif event_type == "SLEEP_SCAN":
+            show_scan_toast(
+                parent=self.tk_root,
+                scan_time=payload["scan_time"],
+                target_bedtime=payload["target_bedtime"],
+                voice=self.voice,
+                on_early_lock=self.scheduler.trigger_bedtime_preview,
+            )
+
+        elif event_type == "SLEEP_BEDTIME":
+            epoch = payload.get("modal_epoch")
+            if not self.scheduler.is_modal_epoch_current("BEDTIME", epoch):
+                return
+            try:
+                win_bed = BedtimeFullscreenWindow(
+                    parent=self.tk_root,
+                    mode=payload["mode"],
+                    target_bedtime=payload["target_bedtime"],
+                    curfew_end=payload["curfew_end"],
+                    can_snooze=payload["can_snooze"],
+                    snooze_minutes=payload["snooze_minutes"],
+                    existing_note=payload.get("existing_note", ""),
+                    stretch_done=payload["stretch_done"],
+                    stretch_target=payload["stretch_target"],
+                    voice=self.voice,
+                    on_confirm_sleep=self.scheduler.on_bedtime_confirm_sleep,
+                    on_snooze=self.scheduler.on_bedtime_snooze,
+                    on_curfew_dismiss=self.scheduler.on_bedtime_dismissed_in_curfew,
+                )
+                win_bed.show()
+            except Exception:
+                self.scheduler.abort_active_modal("BEDTIME", epoch)
+                raise
+
+        elif event_type == "MORNING_CHECKIN":
+            epoch = payload.get("modal_epoch")
+            if not self.scheduler.is_modal_epoch_current("MORNING", epoch):
+                return
+            try:
+                dlg = MorningCheckinDialog(
+                    parent=self.tk_root,
+                    sleep_date=payload["sleep_date"],
+                    elephant_note=payload.get("elephant_note", ""),
+                    target_bedtime=payload["target_bedtime"],
+                    on_submit=self.scheduler.on_morning_checkin_done,
+                )
+                dlg.show()
+            except Exception:
+                self.scheduler.abort_active_modal("MORNING", epoch)
+                raise
+
+        elif event_type == "QUIT_APP":
+            self._quitting = True
+            try:
+                self.tk_root.quit()
+                self.tk_root.destroy()
+            except tk.TclError:
+                pass
+            self.tk_root = None
+
+    def _on_quit_clicked(self, icon: Any, _item: Any) -> None:
+        logging.info("用户请求退出 Work Health v3.0")
+        self.scheduler.stop()
+        self.voice.shutdown()
+        self.bgm.stop()
+        icon.stop()
+        self.enqueue_ui_event("QUIT_APP", {})
+
+    def run(self) -> None:
+        self.tk_root = tk.Tk()
+        self.tk_root.withdraw()
+
+        ico_path = os.path.join(ASSETS_DIR, "icon.ico")
+        if os.path.exists(ico_path):
+            try:
+                self.tk_root.iconbitmap(default=ico_path)
+            except tk.TclError:
+                pass
+
+        sched_thread = threading.Thread(target=self.scheduler.run_forever, name="HealthScheduler", daemon=True)
+        sched_thread.start()
+
+        self.tray_icon = pystray.Icon(
+            "WorkHealthV3",
+            self._load_tray_image(),
+            "Work Health · 22:00整觉守护与久坐语音拉伸",
+            menu=self._build_tray_menu(),
+        )
+
+        def _on_tray_ready(icon: pystray.Icon) -> None:
+            icon.visible = True
+            if "--autostart" not in sys.argv:
+                try:
+                    icon.notify(
+                        "已同步调准：20:30茶氨酸 ➔ 21:30镁/褪黑素 ➔ 22:00困意锁屏 ➔ 06:00防早醒禁区",
+                        "Work Health 生理节律已校准",
+                    )
+                except Exception:
+                    pass
+
+        def _run_tray() -> None:
+            try:
+                assert self.tray_icon is not None
+                self.tray_icon.run(setup=_on_tray_ready)
+            except Exception:
+                logging.error("系统托盘线程运行异常", exc_info=True)
+
+        tray_thread = threading.Thread(target=_run_tray, name="TrayThread", daemon=True)
+        tray_thread.start()
+
+        if "--autostart" not in sys.argv:
+            self.tk_root.after(400, lambda: self.enqueue_ui_event("OPEN_DASHBOARD", {}))
+
+        self.tk_root.after(200, self._process_gui_queue)
+        self.tk_root.mainloop()
+
+
+def main() -> None:
+    setup_logging()
+    hide_console_if_needed()
+
+    singleton_sock = acquire_singleton_socket()
+    if singleton_sock is None:
+        logging.error("已有实例运行且无法接管端口，退出。")
+        sys.exit(1)
+
+    test_mode = "--test" in sys.argv
+    logging.info("=== Work Health 启动 (生理节律校准版: 22:00锁屏 / 06:00防早醒, test_mode=%s) ===", test_mode)
+
+    app = WorkHealthApp(repository=repo, test_mode=test_mode)
+    try:
+        app.run()
+    finally:
+        app.voice.shutdown()
+        try:
+            singleton_sock.close()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
-    hide_console()
-    if not os.path.exists(ASSETS_DIR):
-        logging.error("Assets not found. Run generate_assets.py first.")
-    else:
-        main()
+    main()

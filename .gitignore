@@ -2,62 +2,52 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
 .venv/
 build/
 dist/
 
-# App Specific
+# Runtime & Personal Health Data (kept locally, excluded from Git)
 app.log
+*.log
+*.bak
+*.tmp
+config.json
+habit_data.json
+health_data.json
+journal_data.json
 src/config.json
 src/health_data.json
 src/journal_data.json
-src/*.bak
-src/*.tmp
 src/assets/default_music.wav
 src/assets/icon.png
 *.mp3
 *.wav
+*.mp4
 
-# IDEs
-.vscode/
-.idea/
-
-# Agent Workflow Files
+# Local Archives, Captures & Scratch
+archive_v2/
+lib/
+scratch/
+artifacts/
+截图/
 _run_*.py
 debug_report.md
 task_plan.json
 feature_list.json
 progress.json
+*.txt
 
-# Scratch and temporary scripts
-scratch/
-artifacts/
+# IDEs & Agent Local Dirs
+.vscode/
+.idea/
+.claude/
+.cursor/
+.omc/
 
-# OS
+# OS & Secrets
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Env
 .env
 .env.local
-*.log
-
-# Claude Code local config
-.claude/
-
-# Agent scratch / task notes
-*.txt
-
-# Large video assets (track separately, not in git)
-*.mp4
-
-# Agent / Editor local dirs
-.claude/
-.cursor/
-
-# Video assets (large binaries)
-*.mp4
-
-# Task notes
-*.txt

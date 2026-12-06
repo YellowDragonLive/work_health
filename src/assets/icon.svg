@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- 深海墨翠圆角底座渐变 -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10323d"/>
+      <stop offset="55%" stop-color="#081b23"/>
+      <stop offset="100%" stop-color="#040d12"/>
+    </linearGradient>
+
+    <!-- 底座流光描边 -->
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#14b8a6" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.55"/>
+    </linearGradient>
+
+    <!-- 翡翠生命守护外环渐变 -->
+    <linearGradient id="ringGrad" x1="15%" y1="85%" x2="85%" y2="15%">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#6ee7b7"/>
+    </linearGradient>
+
+    <!-- 中心向上舒展新芽主叶渐变 -->
+    <linearGradient id="leafMain" x1="25%" y1="95%" x2="75%" y2="10%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="60%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#d1fae5"/>
+    </linearGradient>
+
+    <linearGradient id="leafSub" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+
+    <!-- 21:30 暖琥珀晚安明月渐变 -->
+    <linearGradient id="moonGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="50%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+
+    <!-- 柔和中心内发光 -->
+    <radialGradient id="coreGlow" cx="50%" cy="52%" r="44%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- 1. 四边完整对称的超椭圆圆角底座 -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#bgGrad)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="none" stroke="url(#borderGrad)" stroke-width="4"/>
+
+  <!-- 中心氛围光晕 -->
+  <circle cx="128" cy="130" r="90" fill="url(#coreGlow)"/>
+
+  <!-- 2. 翡翠能量守护圆环（右上留出舒展呼吸空间镶嵌新月） -->
+  <path d="M 152 54 A 78 78 0 1 0 197 164"
+        fill="none"
+        stroke="url(#ringGrad)"
+        stroke-width="20"
+        stroke-linecap="round"/>
+
+  <!-- 3. 右上角独立呼吸感 21:30 暖琥珀新月（不与绿环重叠） -->
+  <path d="M 204 54 A 24 24 0 1 1 174 84 A 18.5 18.5 0 1 0 204 54 Z"
+        fill="url(#moonGrad)"/>
+  <!-- 伴月星辉圆点 -->
+  <circle cx="212" cy="112" r="5.5" fill="#fde68a"/>
+
+  <!-- 4. 中心主图腾：舒展双叶新芽（与外环及弯月保持黄金间距） -->
+  <!-- 左侧辅叶 -->
+  <path d="M 124 166
+           C 96 160, 80 138, 84 110
+           C 108 112, 122 132, 126 158 Z"
+        fill="url(#leafSub)"/>
+
+  <!-- 主干与右侧向阳舒展主叶 -->
+  <path d="M 120 176
+           C 118 138, 130 102, 158 86
+           C 162 120, 148 156, 120 176 Z"
+        fill="url(#leafMain)"/>
+
+  <!-- 底部稳固筑基微笑弧线 -->
+  <path d="M 104 182 Q 128 190 152 182"
+        fill="none"
+        stroke="#6ee7b7"
+        stroke-width="7"
+        stroke-linecap="round"
+        opacity="0.92"/>
+</svg>

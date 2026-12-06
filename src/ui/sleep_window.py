@@ -1,0 +1,614 @@
+"""四阶驯象睡眠守护 UI 组件组 (Week 1 核心组件)。
+
+包含：
+1. show_calm_toast       : 20:30 服用茶氨酸 + 停止拆开新盲盒/新工具降速提醒。
+2. show_wind_down_toast  : 21:30 服用甘氨酸镁/低量褪黑素 + 手机移出卧室收尾提醒。
+3. BedtimeFullscreenWindow:
+   - bedtime 模式 (22:00)   : 迎合天然困意洪峰，内置『🐘 大象明早头等舱任务寄存框』+ 锁屏去冥想。
+   - curfew 模式 (22:30~03:00): 深夜宵禁劝睡，阻断二次清醒。
+   - dawn_guard 模式 (03:00~06:00): 黎明防早醒专属拦截，引导回床做两短吸一长呼与悸动内观冥想，守住黄金 REM。
+4. MorningCheckinDialog  : 06:00 后早安睡眠校准 + 醒目兑现昨晚寄存的『大象头等舱任务』。
+"""
+
+import time
+import tkinter as tk
+from typing import Callable, Optional
+
+from core.config import HEAVY_SCAN_GUIDE_TEXT, HEAVY_SCAN_VOICE_SCRIPT
+from core.media import VoiceAnnouncer, pause_external_media
+from core.runtime import lock_workstation
+from ui.nap_window import dismiss_active_nap_prompt, dismiss_active_pre_alert
+from ui.theme import Fonts as F, NightTheme as NC
+
+
+def _show_corner_toast(
+    parent: tk.Tk,
+    border_color: str,
+    title: str,
+    body_text: str,
+    early_lock_label: Optional[str] = None,
+    on_early_lock: Optional[Callable[[], None]] = None,
+    on_dismiss: Optional[Callable[[], None]] = None,
+    duration_ms: int = 25000,
+) -> None:
+    toast = tk.Toplevel(parent)
+    toast.overrideredirect(True)
+    toast.attributes("-topmost", True)
+    toast.configure(bg=border_color)
+
+    w = 488
+    h = 172 if (early_lock_label and on_early_lock) else 132
+    sw = toast.winfo_screenwidth()
+    toast.geometry(f"{w}x{h}+{sw - w - 28}+36")
+
+    inner = tk.Frame(toast, bg=NC.BG_CARD, padx=20, pady=15)
+    inner.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+
+    top_row = tk.Frame(inner, bg=NC.BG_CARD)
+    top_row.pack(fill=tk.X)
+
+    tk.Label(
+        top_row,
+        text=title,
+        font=F.H3,
+        fg=NC.AMBER_SOFT,
+        bg=NC.BG_CARD,
+    ).pack(side=tk.LEFT)
+
+    def _close_toast() -> None:
+        if on_dismiss is not None:
+            on_dismiss()
+        if toast.winfo_exists():
+            toast.destroy()
+
+    tk.Button(
+        top_row,
+        text="✕",
+        command=_close_toast,
+        font=F.SMALL,
+        fg=NC.FG_MUTED,
+        bg=NC.BG_CARD,
+        activebackground=NC.BG_HOVER,
+        activeforeground=NC.FG_MAIN,
+        relief="flat",
+        bd=0,
+        cursor="hand2",
+    ).pack(side=tk.RIGHT)
+
+    tk.Label(
+        inner,
+        text=body_text,
+        font=F.BODY,
+        fg=NC.FG_SUB,
+        bg=NC.BG_CARD,
+        wraplength=440,
+        justify="left",
+    ).pack(anchor="w", pady=(8, 8))
+
+    if early_lock_label and on_early_lock:
+        def _go_lock() -> None:
+            if on_dismiss is not None:
+                on_dismiss()
+            if toast.winfo_exists():
+                toast.destroy()
+            on_early_lock()
+
+        tk.Button(
+            inner,
+            text=early_lock_label,
+            command=_go_lock,
+            font=F.SMALL,
+            fg=NC.BG_ROOT,
+            bg=NC.AMBER_SOFT,
+            activebackground=NC.AMBER,
+            activeforeground=NC.BG_ROOT,
+            relief="flat",
+            padx=12,
+            pady=4,
+            cursor="hand2",
+        ).pack(anchor="w")
+
+    toast.after(duration_ms, lambda: toast.winfo_exists() and toast.destroy())
+
+
+def show_calm_toast(
+    parent: tk.Tk,
+    calm_time: str,
+    bath_time: str,
+    voice: VoiceAnnouncer,
+    on_early_lock: Optional[Callable[[], None]] = None,
+) -> None:
+    """20:30 节点 1：服茶氨酸 + 清桌面备爬山包。"""
+    voice.speak(
+        f"现在是 {calm_time}，脱屏着陆第一步。请随水服下一粒茶氨酸，不再拆开任何新盲盒。"
+        f"接下来半小时可以清理桌面，把明天早上爬山的衣服和水壶准备好。"
+    )
+    _show_corner_toast(
+        parent=parent,
+        border_color="#10b981",
+        title=f"🍵 {calm_time} 脱屏第1步 · 服茶氨酸 + 备爬山包",
+        body_text=f"随水服 1 粒茶氨酸（禁开新坑）👉 线下替代事：整理桌面杂物、备好明早爬山鞋服与水壶，{bath_time} 准备去泡脚洗浴。",
+        early_lock_label="🛁 工作已清完，现在就提前寄存锁屏离桌",
+        on_early_lock=on_early_lock,
+        on_dismiss=voice.stop,
+    )
+
+
+def show_bath_toast(
+    parent: tk.Tk,
+    bath_time: str,
+    wind_down_time: str,
+    voice: VoiceAnnouncer,
+    on_early_lock: Optional[Callable[[], None]] = None,
+) -> None:
+    """21:00 节点 2：推荐提前锁屏去温水洗澡/泡脚 + 松解爬山小腿（核心体温降温催困）。"""
+    voice.speak(
+        f"现在是 {bath_time}，脱屏着陆第二步。强烈建议现在就锁掉电脑离开书房！"
+        "去洗个温水澡或泡脚十五分钟，顺便揉按放松今天爬山后的小腿肌肉，让身体自然升温散热产生睡意。"
+    )
+    _show_corner_toast(
+        parent=parent,
+        border_color="#38bdf8",
+        title=f"🛁 {bath_time} 脱屏第2步 · 温水泡脚 + 小腿筋膜松解",
+        body_text=f"线下替代事：离开电脑去洗热水澡或 40°C 泡脚 15 分钟 + 泡沫轴/手揉爬山后的小腿（降核心体温，催生 {wind_down_time} 后的浓厚困意）。",
+        early_lock_label="🛁 立即寄存明早任务并锁屏去洗浴泡脚",
+        on_early_lock=on_early_lock,
+        on_dismiss=voice.stop,
+    )
+
+
+def show_wind_down_toast(
+    parent: tk.Tk,
+    wind_down_time: str,
+    target_bedtime: str,
+    voice: VoiceAnnouncer,
+    on_early_lock: Optional[Callable[[], None]] = None,
+) -> None:
+    """21:30 节点 3：服甘氨酸镁 (1~2 粒，120~240mg)，手机留客厅，暖灯翻纸质书。"""
+    voice.speak(
+        f"现在是 {wind_down_time}，脱屏着陆第三步。请把手机留在客厅充电，随温水服下一到两粒甘氨酸镁，"
+        f"拧开床头暖光灯翻十页纸质书，{target_bedtime} 准时关灯冥想入睡。"
+    )
+    _show_corner_toast(
+        parent=parent,
+        border_color=NC.AMBER,
+        title=f"📖 {wind_down_time} 脱屏第3步 · 服甘氨酸镁 + 暖灯翻纸质书",
+        body_text="手机正式留客厅充电！随温水服甘氨酸镁 1~2 粒（120~240mg，松血管稳整觉）👉 线下替代事：床头暖黄小灯下翻 10~15 页纸质闲书。",
+        early_lock_label="📖 立即锁屏离开书房，去床头翻纸质书",
+        on_early_lock=on_early_lock,
+        on_dismiss=voice.stop,
+    )
+
+
+def show_scan_toast(
+    parent: tk.Tk,
+    scan_time: str,
+    target_bedtime: str,
+    voice: VoiceAnnouncer,
+    on_early_lock: Optional[Callable[[], None]] = None,
+) -> None:
+    """21:50 节点 4：关灯沉重感扫描引导语（停掉数数，慢语速催眠播报）。"""
+    voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
+    _show_corner_toast(
+        parent=parent,
+        border_color="#f59e0b",
+        title=f"🛌 {scan_time} 脱屏第4步 · 拔掉摄像头电源（免检入眠）",
+        body_text="关灯躺平，不数数、不查岗心跳与睡意！把耳朵放向窗外夜色，默念「只是随机生化副产物，保安下班了」，任由身体像暖沙陷进床垫。",
+        early_lock_label=f"🌙 现在锁屏关灯上床（迎合 {target_bedtime} 睡意）",
+        on_early_lock=on_early_lock,
+        on_dismiss=voice.stop,
+        duration_ms=28000,
+    )
+
+
+class BedtimeFullscreenWindow:
+    """22:00 困意窗口锁屏、深夜宵禁与 03:00~06:00 黎明防早醒零蓝光全屏守护窗。"""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        mode: str,
+        target_bedtime: str,
+        curfew_end: str,
+        can_snooze: bool,
+        snooze_minutes: int,
+        existing_note: str,
+        stretch_done: int,
+        stretch_target: int,
+        voice: VoiceAnnouncer,
+        on_confirm_sleep: Callable[[str], bool],
+        on_snooze: Callable[[], None],
+        on_curfew_dismiss: Callable[[], None],
+    ):
+        self.parent = parent
+        self.mode = mode  # "bedtime" | "curfew" | "dawn_guard"
+        self.target_bedtime = target_bedtime
+        self.curfew_end = curfew_end
+        self.can_snooze = can_snooze
+        self.snooze_minutes = snooze_minutes
+        self.existing_note = existing_note
+        self.stretch_done = stretch_done
+        self.stretch_target = stretch_target
+        self.voice = voice
+        self.on_confirm_sleep = on_confirm_sleep
+        self.on_snooze = on_snooze
+        self.on_curfew_dismiss = on_curfew_dismiss
+
+        self.win: Optional[tk.Toplevel] = None
+        self.entry_note: Optional[tk.Entry] = None
+        self._closed = False
+        self._clock_job: Optional[str] = None
+
+    def show(self) -> None:
+        dismiss_active_pre_alert()
+        dismiss_active_nap_prompt()
+        pause_external_media()
+
+        self.win = tk.Toplevel(self.parent)
+        self.win.title("晚安与黎明睡眠守护")
+        self.win.configure(bg=NC.BG_ROOT)
+        self.win.attributes("-fullscreen", True)
+        self.win.attributes("-topmost", True)
+        self.win.protocol("WM_DELETE_WINDOW", self._handle_secondary_exit)
+
+        center = tk.Frame(self.win, bg=NC.BG_ROOT, padx=72, pady=44)
+        center.place(relx=0.5, rely=0.5, anchor="center")
+
+        if self.mode == "dawn_guard":
+            badge_color = "#fb923c"
+            badge_text = f"🌌 黎明防早醒禁区（{self.curfew_end} 前绝对黑屏）"
+            headline = "这股早起悸动只是睡眠周期切换的皮质醇假象！"
+            sub_tip = (
+                "千万不要在 6 点前看屏幕喂养多巴胺，否则明早 4 点还会被大象拱醒。\n"
+                "请立即锁屏回床：做 3 次『两短吸、一长呼』，闭眼静静内观胸口的悸动感，把最后 1.5 小时黄金 REM 睡回来！"
+            )
+            btn_label = "🧘  不喂大象！立即锁屏回床做内观冥想  (Enter)"
+        elif self.mode == "curfew":
+            badge_color = NC.CORAL
+            badge_text = "🚨 深夜宵禁劝睡防线"
+            headline = "硬顶过 22:00 睡意正在触发皮质醇二次亢奋"
+            sub_tip = f"今天已完成 {self.stretch_done}/{self.stretch_target} 次拉伸。把未尽的念头寄存到下方，立刻锁屏上床冥想，10 分钟即可入眠。"
+            btn_label = "🌙  寄存任务并立即锁屏入睡  (Enter)"
+        else:
+            badge_color = NC.AMBER
+            badge_text = f"🌙 {self.target_bedtime} 天然困意冲浪窗已开启"
+            headline = "趁着现在的睡意顺流而下，去睡满 7 小时整觉"
+            sub_tip = f"🌿 今日已完成起身拉伸：{self.stretch_done} / {self.stretch_target} 次  ·  锁屏后做 10 分钟呼吸冥想无缝入睡"
+            btn_label = "🌙  寄存明早任务，立即锁屏去冥想  (Enter)"
+
+        tk.Label(
+            center,
+            text=f"  {badge_text}  ",
+            font=F.H3,
+            fg=NC.BG_ROOT,
+            bg=badge_color,
+            padx=14,
+            pady=5,
+        ).pack(pady=(0, 16))
+
+        self.lbl_clock = tk.Label(
+            center,
+            text=time.strftime("%H:%M"),
+            font=("Consolas", 52, "bold"),
+            fg=NC.FG_MAIN,
+            bg=NC.BG_ROOT,
+        )
+        self.lbl_clock.pack()
+
+        tk.Label(
+            center,
+            text=headline,
+            font=F.H1,
+            fg=NC.AMBER_SOFT if self.mode != "curfew" else NC.CORAL,
+            bg=NC.BG_ROOT,
+        ).pack(pady=(12, 10))
+
+        info_card = tk.Frame(
+            center,
+            bg=NC.BG_CARD,
+            highlightbackground=NC.BORDER,
+            highlightthickness=1,
+            padx=32,
+            pady=18,
+        )
+        info_card.pack(fill=tk.X, pady=(6, 18))
+
+        tk.Label(
+            info_card,
+            text=sub_tip,
+            font=F.BODY_LG,
+            fg=NC.FG_SUB,
+            bg=NC.BG_CARD,
+            wraplength=720,
+            justify="center",
+        ).pack()
+
+        # 21:50 沉重感入眠扫描口诀与慢速领读按钮
+        tk.Frame(info_card, bg=NC.BORDER, height=1).pack(fill=tk.X, pady=(12, 10))
+        tk.Label(
+            info_card,
+            text=HEAVY_SCAN_GUIDE_TEXT,
+            font=F.BODY,
+            fg=NC.AMBER_SOFT,
+            bg=NC.BG_CARD,
+            wraplength=720,
+            justify="center",
+        ).pack()
+
+        tk.Button(
+            info_card,
+            text="🎧 慢速领读「沉重感扫描」入眠引导语",
+            command=lambda: self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2),
+            font=F.SMALL,
+            fg=NC.FG_MAIN,
+            bg=NC.BG_ELEVATED,
+            activebackground=NC.BG_HOVER,
+            activeforeground=NC.AMBER_SOFT,
+            relief="flat",
+            padx=14,
+            pady=5,
+            cursor="hand2",
+        ).pack(pady=(10, 0))
+
+        # 驯象神器：明早 06:00 后头等舱任务寄存框（释放未完成张力）
+        park_card = tk.Frame(
+            center,
+            bg=NC.BG_ELEVATED,
+            highlightbackground=NC.AMBER,
+            highlightthickness=1,
+            padx=28,
+            pady=16,
+        )
+        park_card.pack(fill=tk.X, pady=(0, 24))
+
+        tk.Label(
+            park_card,
+            text=f"🐘 大象欲望停车场（选填：写下明早 {self.curfew_end} 醒来第一件想玩/想试的事，今晚安心放下）：",
+            font=F.BODY,
+            fg=NC.AMBER_SOFT,
+            bg=NC.BG_ELEVATED,
+        ).pack(anchor="w", pady=(0, 8))
+
+        self.entry_note = tk.Entry(
+            park_card,
+            font=F.BODY_LG,
+            fg=NC.FG_MAIN,
+            bg=NC.BG_ROOT,
+            insertbackground=NC.AMBER_SOFT,
+            relief="flat",
+            bd=6,
+        )
+        if self.existing_note:
+            self.entry_note.insert(0, self.existing_note)
+        self.entry_note.pack(fill=tk.X)
+
+        btn_sleep = tk.Button(
+            center,
+            text=btn_label,
+            command=self._handle_sleep_now,
+            font=F.BTN_MAIN,
+            fg=NC.BG_ROOT,
+            bg=NC.AMBER_SOFT,
+            activebackground=NC.AMBER,
+            activeforeground=NC.BG_ROOT,
+            relief="flat",
+            padx=40,
+            pady=15,
+            cursor="hand2",
+        )
+        btn_sleep.pack(pady=(0, 14))
+
+        if self.can_snooze:
+            tk.Button(
+                center,
+                text=f"⏳ 正在保存收尾，紧急延时 {self.snooze_minutes} 分钟（今晚仅限 1 次）",
+                command=self._handle_snooze,
+                font=F.BTN_SUB,
+                fg=NC.FG_SUB,
+                bg=NC.BG_ELEVATED,
+                activebackground=NC.BG_HOVER,
+                activeforeground=NC.FG_MAIN,
+                relief="flat",
+                padx=24,
+                pady=9,
+                cursor="hand2",
+            ).pack()
+        else:
+            tk.Button(
+                center,
+                text="暂关窗口处理极紧急事务（10分钟后将继续守护）",
+                command=self._handle_secondary_exit,
+                font=F.SMALL,
+                fg=NC.FG_MUTED,
+                bg=NC.BG_ROOT,
+                activebackground=NC.BG_CARD,
+                activeforeground=NC.FG_SUB,
+                relief="flat",
+                padx=16,
+                pady=6,
+                cursor="hand2",
+            ).pack()
+
+        self.win.bind("<Return>", lambda _e: self._handle_sleep_now())
+        self.win.lift()
+        self.win.focus_force()
+        self.entry_note.focus_set()
+
+        if self.mode == "dawn_guard":
+            self.voice.speak(
+                f"现在还不到早上 {self.curfew_end}。胸口的悸动只是睡眠周期末尾的皮质醇微浪，千万不要看屏幕奖励大象。"
+                "请按下回车锁屏，回到床上做三次深长呼气与内观冥想，把最后一段黄金睡眠续回来。"
+            )
+        elif self.mode == "curfew":
+            self.voice.speak(
+                "已经进入深夜宵禁时间。硬撑睡意会消耗明天的自控力。请把想做的事寄存到框里，按下回车立即锁屏睡觉。"
+            )
+        else:
+            self.voice.speak(
+                f"十点到了，正是你自然睡意浮现的黄金窗口。如果心里还惦记着想试的新东西，"
+                f"请用十秒钟写进大象停车场留给明早 {self.curfew_end} 后享用，现在按回车锁屏去冥想入睡吧。"
+            )
+
+        self._update_clock()
+
+    def _update_clock(self) -> None:
+        if self._closed or not self.win or not self.win.winfo_exists():
+            return
+        self.lbl_clock.configure(text=time.strftime("%H:%M"))
+        self._clock_job = self.win.after(5000, self._update_clock)
+
+    def _handle_sleep_now(self) -> None:
+        if self._closed:
+            return
+        note_val = self.entry_note.get().strip() if self.entry_note else ""
+        self._cleanup(stop_voice=False)
+        # 锁屏瞬间以慢语速温柔播报「沉重感扫描」口诀，伴送用户离开书房关灯上床
+        self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
+        should_lock = self.on_confirm_sleep(note_val)
+        if should_lock:
+            self.parent.after(250, lock_workstation)
+
+    def _handle_snooze(self) -> None:
+        if self._closed:
+            return
+        self._cleanup(stop_voice=True)
+        self.on_snooze()
+
+    def _handle_secondary_exit(self) -> None:
+        if self._closed:
+            return
+        self._cleanup(stop_voice=True)
+        self.on_curfew_dismiss()
+
+    def _cleanup(self, stop_voice: bool = True) -> None:
+        self._closed = True
+        if self._clock_job and self.win:
+            try:
+                self.win.after_cancel(self._clock_job)
+            except tk.TclError:
+                pass
+            self._clock_job = None
+        if stop_voice:
+            self.voice.stop()
+        if self.win:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = None
+
+
+class MorningCheckinDialog:
+    """06:00 解禁后的晨起睡眠校准卡 + 兑现昨晚寄存的『大象头等舱任务』。"""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        sleep_date: str,
+        elephant_note: str,
+        target_bedtime: str,
+        on_submit: Callable[[str, Optional[str]], None],
+    ):
+        self.parent = parent
+        self.sleep_date = sleep_date
+        self.elephant_note = elephant_note.strip()
+        self.target_bedtime = target_bedtime
+        self.on_submit = on_submit
+        self.win: Optional[tk.Toplevel] = None
+        self._closed = False
+
+    def show(self) -> None:
+        from ui.theme import DayTheme as DC
+        dismiss_active_pre_alert()
+        dismiss_active_nap_prompt()
+
+        self.win = tk.Toplevel(self.parent)
+        self.win.title("早安睡眠校准与头等舱兑现")
+        self.win.configure(bg=DC.BG_CARD, highlightbackground=DC.ACCENT, highlightthickness=2)
+        self.win.attributes("-topmost", True)
+        self.win.resizable(False, False)
+
+        w = 600
+        h = 370 if self.elephant_note else 290
+        sw = self.win.winfo_screenwidth()
+        sh = self.win.winfo_screenheight()
+        self.win.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        self.win.protocol("WM_DELETE_WINDOW", lambda: self._choose(None))
+
+        body = tk.Frame(self.win, bg=DC.BG_CARD, padx=32, pady=24)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            body,
+            text=f"🌅 早安！昨夜 ({self.sleep_date}) 睡眠真实记录",
+            font=F.H2,
+            fg=DC.ACCENT_BRIGHT,
+            bg=DC.BG_CARD,
+        ).pack(anchor="w")
+
+        if self.elephant_note:
+            gift_box = tk.Frame(
+                body,
+                bg=DC.BG_STEP_ACTIVE,
+                highlightbackground=DC.ACCENT_BRIGHT,
+                highlightthickness=1,
+                padx=16,
+                pady=10,
+            )
+            gift_box.pack(fill=tk.X, pady=(12, 4))
+            tk.Label(
+                gift_box,
+                text=f"🎁 昨晚为你兑现的今日头等舱任务：\n「 {self.elephant_note} 」",
+                font=F.BODY,
+                fg=DC.FG_MAIN,
+                bg=DC.BG_STEP_ACTIVE,
+                wraplength=500,
+                justify="left",
+            ).pack(anchor="w")
+
+        tk.Label(
+            body,
+            text=f"锁屏上床做完冥想后，昨晚您大约几点真正入睡？\n（目标窗口：{self.target_bedtime} · 诚实点击只需 1 秒）",
+            font=F.BODY,
+            fg=DC.FG_SUB,
+            bg=DC.BG_CARD,
+            justify="left",
+        ).pack(anchor="w", pady=(10, 20))
+
+        btn_row = tk.Frame(body, bg=DC.BG_CARD)
+        btn_row.pack(fill=tk.X)
+
+        options = [
+            (f"🌟 {self.target_bedtime} 顺势入睡", "on_time", DC.ACCENT_BRIGHT, "#041c13"),
+            ("🌙 23:00 前入睡", "slightly_late", DC.AMBER, "#1f1202"),
+            ("🦉 23:00 后才睡", "late", DC.BG_STEP_IDLE, DC.FG_MAIN),
+        ]
+
+        for label, tier, bg_col, fg_col in options:
+            tk.Button(
+                btn_row,
+                text=label,
+                command=lambda t=tier: self._choose(t),
+                font=F.BODY,
+                fg=fg_col,
+                bg=bg_col,
+                relief="flat",
+                padx=14,
+                pady=12,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=5)
+
+        self.win.lift()
+        self.win.focus_force()
+
+    def _choose(self, tier: Optional[str]) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.win:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = None
+        self.on_submit(self.sleep_date, tier)

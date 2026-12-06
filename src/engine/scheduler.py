@@ -1,0 +1,862 @@
+"""双轨生理节律调度引擎：四阶驯象睡眠守护机 + 久坐语音拉伸状态机。
+
+全新校准生理时间轴：
+- 20:30 (SLEEP_CALM)      : 服用 1 粒茶氨酸，启动「新奇盲盒宵禁」，提前抚平大象躁动。
+- 21:30 (SLEEP_WIND_DOWN) : 服用甘氨酸镁 + 低量褪黑素，收尾工作，手机移出卧室。
+- 22:00 (SLEEP_BEDTIME)   : 精准迎合天然困意洪峰，寄存「明早头等舱任务」后一键锁屏去冥想。
+- 22:30~03:00 (curfew)    : 深夜宵禁劝睡，防止硬顶困意触发皮质醇二次清醒。
+- 03:00~06:00 (dawn_guard): 黎明防早醒电子禁区，拦截凌晨 4~5 点悸动摸屏，引导回床内观冥想续上 REM。
+- 06:00 后 (MORNING_CHECKIN): 黎明解禁，校准昨夜真实睡眠并兑现昨晚寄存的大象头等舱任务。
+"""
+
+import logging
+import threading
+import time
+from datetime import datetime, time as dt_time, timedelta
+from typing import Any, Callable, Dict, Optional
+
+from core.eeg_bridge import (
+    EegSentinelListener,
+    get_recent_eeg_retrospective,
+    notify_eeg_sentinel,
+    send_jitai_ack_break_async,
+)
+from core.runtime import get_idle_seconds, is_workstation_locked
+from core.store import HabitRepository, get_logical_date_str, parse_hhmm
+from core.stretches import COOLING_FIREFIGHT_ROUTINE, get_routine_by_index
+
+
+def is_time_in_window(current: dt_time, start: dt_time, end: dt_time) -> bool:
+    """判断时间点 current 是否落在 [start, end) 区间内（原生支持跨午夜区间如 22:30 ~ 06:00）。"""
+    if start <= end:
+        return start <= current < end
+    return current >= start or current < end
+
+
+class HealthScheduler:
+    """统一管理日间拉伸计时与夜间四阶驯象睡眠防线的核心调度器。"""
+
+    def __init__(
+        self,
+        repository: HabitRepository,
+        ui_dispatcher: Callable[[str, Dict[str, Any]], None],
+        test_mode: bool = False,
+        clock_fn: Callable[[], datetime] = datetime.now,
+        idle_fn: Callable[[], float] = get_idle_seconds,
+        locked_fn: Callable[[], bool] = is_workstation_locked,
+        eeg_listener: Optional[EegSentinelListener] = None,
+        mono_fn: Callable[[], float] = time.monotonic,
+    ):
+        self.repo = repository
+        self.ui_dispatcher = ui_dispatcher
+        self.test_mode = test_mode
+        self.clock_fn = clock_fn
+        self.idle_fn = idle_fn
+        self.locked_fn = locked_fn
+        self.mono_fn = mono_fn
+
+        self._lock = threading.RLock()
+        self.running = True
+        self.manual_paused = False
+        self.active_modal: Optional[str] = None  # None | "STRETCH" | "NAP" | "BEDTIME" | "MORNING"
+        self._modal_epoch: int = 0
+        self._active_is_firefight: bool = False
+
+        self.cfg = self.repo.load_config()
+        self._apply_config_durations()
+
+        eeg_cfg = self.cfg.get("eeg", {})
+        if eeg_listener is not None:
+            self.eeg_listener = eeg_listener
+        else:
+            self.eeg_listener = EegSentinelListener(
+                host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
+                port=int(eeg_cfg.get("udp_port", 9199)),
+                enabled=bool(eeg_cfg.get("enabled", True)),
+            )
+
+        self.work_remaining_sec: float = float(self.work_total_sec)
+        self._last_tick_ts: float = self.mono_fn()
+        self._last_wall_dt: Optional[datetime] = None
+        self._away_accumulated_sec: float = 0.0
+        self._away_carry_sec: float = 0.0
+        self._in_away_segment: bool = False
+        self._active_return_sec: float = 0.0
+        self._away_reset_logged: bool = False
+        self._flow_deferred_sec: float = 0.0
+        self._pause_wait_sec: float = 0.0
+        self._eeg_firefight_cooldown_until: float = 0.0
+
+        self._sleep_suppress_until: Optional[datetime] = None
+        self._nap_snooze_until: Optional[datetime] = None
+        self._pre_alert_sent_for_cycle: bool = False
+        self._morning_prompted_for_date: Optional[str] = None
+
+        today_str = get_logical_date_str(self.clock_fn(), self.cfg["sleep"]["curfew_end"])
+        today_rec = self.repo.get_day_record(today_str, self.cfg)
+        self._routine_cursor: int = int(today_rec["stretch"].get("completed_count", 0))
+
+    def _apply_config_durations(self) -> None:
+        if self.test_mode:
+            self.work_total_sec = 45
+            self.stretch_duration_sec = 30
+            self.stretch_snooze_sec = 20
+            self.idle_reset_sec = 120
+            self.pre_alert_sec = 10
+            self.nap_duration_sec = 20
+        else:
+            stretch_cfg = self.cfg["stretch"]
+            nap_cfg = self.cfg.get("nap", {})
+            self.work_total_sec = int(stretch_cfg.get("work_minutes", 35)) * 60
+            self.stretch_duration_sec = int(stretch_cfg.get("stretch_seconds", 180))
+            self.stretch_snooze_sec = int(stretch_cfg.get("snooze_minutes", 5)) * 60
+            self.idle_reset_sec = int(stretch_cfg.get("idle_pause_seconds", 900))
+            self.pre_alert_sec = max(0, int(stretch_cfg.get("pre_alert_seconds", 30)))
+            self.nap_duration_sec = max(60, int(nap_cfg.get("duration_minutes", 20)) * 60)
+
+    def reload_config(self) -> None:
+        with self._lock:
+            self.cfg = self.repo.load_config()
+            self._apply_config_durations()
+            self.eeg_listener.set_enabled(bool(self.cfg.get("eeg", {}).get("enabled", True)))
+            if self.work_remaining_sec > self.work_total_sec:
+                self.work_remaining_sec = float(self.work_total_sec)
+
+    def get_status_snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            now = self.clock_fn()
+            sleep_cfg = self.cfg["sleep"]
+            logical_date = get_logical_date_str(now, sleep_cfg["curfew_end"])
+            day_rec = self.repo.get_day_record(logical_date, self.cfg)
+            done_cnt = int(day_rec["stretch"].get("completed_count", 0))
+            target_cnt = int(day_rec["stretch"].get("target_count", self.cfg["stretch"]["daily_target"]))
+            nap_info = day_rec.get("nap", {})
+            return {
+                "manual_paused": self.manual_paused,
+                "active_modal": self.active_modal,
+                "work_remaining_sec": max(0, int(self.work_remaining_sec)),
+                "work_total_sec": int(self.work_total_sec),
+                "stretch_done": done_cnt,
+                "stretch_target": target_cnt,
+                "emergency_resets_used": int(day_rec["stretch"].get("emergency_resets_used", 0)),
+                "nap_completed": bool(nap_info.get("completed", False)),
+                "nap_duration_minutes": int(nap_info.get("duration_minutes", 0)),
+                "target_bedtime": sleep_cfg["target_bedtime"],
+                "curfew_end": sleep_cfg["curfew_end"],
+                "current_week": self.cfg.get("current_week", 1),
+                "eeg": self.eeg_listener.get_live_status(),
+            }
+
+    def run_forever(self) -> None:
+        logging.info("HealthScheduler 双轨守护线程已启动 (test_mode=%s)", self.test_mode)
+        self._last_tick_ts = self.mono_fn()
+        while True:
+            with self._lock:
+                if not self.running:
+                    break
+            now_mono = self.mono_fn()
+            raw_dt = max(0.0, now_mono - self._last_tick_ts)
+            dt_sec = min(5.0, raw_dt)
+            self._last_tick_ts = now_mono
+
+            try:
+                self.tick(dt_sec, raw_mono_gap=raw_dt)
+            except Exception:
+                logging.error("调度器 tick 执行异常", exc_info=True)
+
+            time.sleep(1.0)
+
+    def stop(self) -> None:
+        with self._lock:
+            self.running = False
+            self.eeg_listener.close()
+
+    def _enter_modal_locked(self, modal_name: str) -> int:
+        self._modal_epoch += 1
+        self.active_modal = modal_name
+        return self._modal_epoch
+
+    def is_modal_epoch_current(self, modal_name: str, epoch: Optional[int]) -> bool:
+        """供主线程开窗前复核：防止 200ms 队列空窗期被提前推迟后仍弹出过期全屏窗。"""
+        with self._lock:
+            if epoch is None:
+                return self.active_modal == modal_name
+            return self.active_modal == modal_name and self._modal_epoch == epoch
+
+    def _clear_away_tracking_locked(self) -> None:
+        """统一清空离席/抗微抖累计态（所有模态关闭/推迟或确认真实复工时调用）。"""
+        self._away_accumulated_sec = 0.0
+        self._away_carry_sec = 0.0
+        self._in_away_segment = False
+        self._active_return_sec = 0.0
+        self._away_reset_logged = False
+
+    def abort_active_modal(self, expected_modal: Optional[str] = None, epoch: Optional[int] = None) -> None:
+        """主线程窗口实例化或 show() 失败时的安全释放兜底，彻底杜绝 active_modal 永久锁死。"""
+        with self._lock:
+            if expected_modal is not None and self.active_modal != expected_modal:
+                return
+            if epoch is not None and self._modal_epoch != epoch:
+                return
+            self._active_is_firefight = False
+            self._clear_away_tracking_locked()
+            self.active_modal = None
+            logging.warning("已异常回收模态锁: expected=%s", expected_modal)
+
+    def set_manual_pause(self, paused: bool) -> None:
+        with self._lock:
+            self.manual_paused = paused
+            logging.info("手动暂停状态切换为: %s", paused)
+
+    def _reset_work_cycle_for_away_locked(self, reason: str, away_sec: float) -> None:
+        """因长时间离席或系统休眠挂起，满血重新计算一整轮久坐周期。"""
+        need_log = (not self._away_reset_logged) or (self.work_remaining_sec < float(self.work_total_sec))
+        self.work_remaining_sec = float(self.work_total_sec)
+        self._flow_deferred_sec = 0.0
+        self._pause_wait_sec = 0.0
+        self._pre_alert_sent_for_cycle = False
+        self._away_reset_logged = True
+        if need_log:
+            logging.info(
+                "%s (离席/挂起 %.0fs >= %ds)，已重新开始满血 %.0f 分钟久坐计时",
+                reason,
+                away_sec,
+                self.idle_reset_sec,
+                self.work_total_sec / 60.0,
+            )
+
+    def tick(self, elapsed_sec: float, raw_mono_gap: Optional[float] = None) -> None:
+        """核心单步状态推进函数（支持系统休眠/现代待机墙钟断层检测与抗鼠标微抖离席累积）。"""
+        with self._lock:
+            # 始终在进锁顶部排空 UDP 队列，避免阅读/锁屏/弹窗期间积压旧包或误报假离线
+            self.eeg_listener.poll()
+
+            now = self.clock_fn()
+            locked = self.locked_fn()
+            idle_sec = self.idle_fn()
+
+            # 0. 系统睡眠/现代待机（Modern Standby / S3）挂起断层检测
+            # 电脑休眠期间进程被冻结，唤醒瞬间用户刚摸鼠标会导致 idle_sec≈0 且 locked=False，
+            # 必须通过未截断的墙钟/单调钟跳变识别真实离席时长，杜绝唤醒后继续扣离开前残余计时
+            wall_gap = 0.0
+            if self._last_wall_dt is not None:
+                delta_w = (now - self._last_wall_dt).total_seconds()
+                if delta_w > 0.0:
+                    wall_gap = delta_w
+            self._last_wall_dt = now
+
+            mono_gap = float(raw_mono_gap) if raw_mono_gap is not None else 0.0
+            # 若守护线程本身未挂起（raw_mono_gap 实测 < 15s）且用户持续在操作电脑，则墙钟跳变属 NTP 校时而非休眠
+            if raw_mono_gap is not None and mono_gap < 15.0 and (not locked) and idle_sec < 15.0:
+                effective_wall_gap = 0.0
+            else:
+                effective_wall_gap = wall_gap
+
+            suspend_gap = max(effective_wall_gap, mono_gap)
+            skip_work_tick = False
+            if suspend_gap >= max(60.0, elapsed_sec + 30.0):
+                total_away_after_wake = max(
+                    suspend_gap,
+                    idle_sec,
+                    self._away_accumulated_sec + suspend_gap,
+                )
+                self._away_accumulated_sec = total_away_after_wake
+                self._active_return_sec = 0.0
+                if total_away_after_wake >= self.idle_reset_sec:
+                    self._reset_work_cycle_for_away_locked("检测到系统休眠/长时间挂起唤醒", total_away_after_wake)
+                    skip_work_tick = True
+                    if not locked and idle_sec < 60.0:
+                        self._clear_away_tracking_locked()
+                    else:
+                        self._away_carry_sec = max(0.0, total_away_after_wake - idle_sec)
+                        self._in_away_segment = True
+                        return
+                elif locked or idle_sec >= 60.0:
+                    # 短休眠（< idle_reset_sec）后无人自唤醒：剥离与当前 idle_sec 重叠时长并结束本 tick，严防重复累加
+                    self._away_carry_sec = max(0.0, total_away_after_wake - idle_sec)
+                    self._in_away_segment = True
+                    return
+
+            # 处于拉伸/午休等主动全屏模态期间，不后台累加离席时钟，避免结束后残留状态冲毁「推迟5m」或冻住计时
+            if self.active_modal is not None:
+                return
+
+            # 1. 锁屏或长时间离开电脑（如外出爬山、用餐）处理
+            if locked or idle_sec >= 60.0:
+                self._active_return_sec = 0.0
+                if not self._in_away_segment:
+                    # 若刚经历短暂 1~2s 鼠标微抖（未达真复工阈值），将此前攒下的离席基数结转至 _away_carry_sec
+                    self._away_carry_sec = self._away_accumulated_sec
+                    self._in_away_segment = True
+                away_span = max(
+                    self._away_carry_sec + idle_sec,
+                    self._away_accumulated_sec + elapsed_sec,
+                )
+                self._away_accumulated_sec = away_span
+                if away_span >= self.idle_reset_sec:
+                    self._reset_work_cycle_for_away_locked("检测到持续离席/锁屏", away_span)
+                return
+            else:
+                self._in_away_segment = False
+                # 抗鼠标光头微抖：唯有连续真实操作（idle_sec < 3.0 累计满 6s）才确认坐回工位并清零离席累计；
+                # 观察期与微抖后静默爬升期（idle 3~59s）一律只置 skip_work_tick=True（冻结久坐扣减防无人误弹窗，
+                # 绝不 return 阻断晨起/午休/22:00 睡前与 03:00 防早醒拦截！）
+                if self._away_accumulated_sec > 0.0:
+                    if idle_sec < 3.0:
+                        self._active_return_sec += elapsed_sec
+                        if self._active_return_sec >= 6.0:
+                            self._clear_away_tracking_locked()
+                        else:
+                            skip_work_tick = True
+                    else:
+                        if idle_sec >= 5.0:
+                            # 断开离散微抖跨分钟累加：间歇性震动绝不凑满 6s 复工门槛
+                            self._active_return_sec = 0.0
+                        skip_work_tick = True
+                else:
+                    self._clear_away_tracking_locked()
+
+            sleep_cfg = self.cfg["sleep"]
+            cur_time = now.time()
+            calm_t = parse_hhmm(sleep_cfg.get("calm_time", "20:30"), dt_time(20, 30))
+            bath_t = parse_hhmm(sleep_cfg.get("bath_time", "21:00"), dt_time(21, 0))
+            wind_down_t = parse_hhmm(sleep_cfg.get("wind_down_time", "21:30"), dt_time(21, 30))
+            scan_t = parse_hhmm(sleep_cfg.get("scan_time", "21:50"), dt_time(21, 50))
+            bedtime_t = parse_hhmm(sleep_cfg.get("target_bedtime", "22:00"), dt_time(22, 0))
+            curfew_start_t = parse_hhmm(sleep_cfg.get("curfew_start", "22:30"), dt_time(22, 30))
+            dawn_start_t = parse_hhmm(sleep_cfg.get("dawn_guard_start", "03:00"), dt_time(3, 0))
+            curfew_end_t = parse_hhmm(sleep_cfg.get("curfew_end", "06:00"), dt_time(6, 0))
+
+            logical_date = get_logical_date_str(now, sleep_cfg["curfew_end"])
+            day_rec = self.repo.get_day_record(logical_date, self.cfg)
+
+            # 2. 06:00 解禁后的晨起真实睡眠确认 + 兑现昨晚寄存的大象头等舱任务
+            pending_info = self.repo.needs_morning_checkin(now)
+            if pending_info and self._morning_prompted_for_date != pending_info["sleep_date"]:
+                self._morning_prompted_for_date = pending_info["sleep_date"]
+                epoch = self._enter_modal_locked("MORNING")
+                self.ui_dispatcher(
+                    "MORNING_CHECKIN",
+                    {
+                        "modal_epoch": epoch,
+                        "sleep_date": pending_info["sleep_date"],
+                        "elephant_note": pending_info["elephant_note"],
+                        "target_bedtime": sleep_cfg["target_bedtime"],
+                    },
+                )
+                return
+
+            # 2.5 午后黄金小憩护航窗（12:45 ~ 13:55，不强行全屏打断，温柔浮窗邀请 20 分钟 Power Nap）
+            nap_cfg = self.cfg.get("nap", {})
+            if bool(nap_cfg.get("enabled", True)):
+                nap_start_t = parse_hhmm(nap_cfg.get("start_time", "12:45"), dt_time(12, 45))
+                nap_end_t = parse_hhmm(nap_cfg.get("window_end", "13:55"), dt_time(13, 55))
+                nap_rec = day_rec.get("nap", {})
+                in_nap_window = is_time_in_window(cur_time, nap_start_t, nap_end_t)
+                nap_snoozed = (self._nap_snooze_until is not None) and (now < self._nap_snooze_until)
+                if (
+                    in_nap_window
+                    and not nap_rec.get("completed", False)
+                    and not nap_rec.get("skipped", False)
+                    and (not nap_rec.get("prompted", False) or (self._nap_snooze_until is not None and not nap_snoozed))
+                ):
+                    self._nap_snooze_until = None
+                    self.repo.mark_nap_prompted(logical_date)
+                    self.ui_dispatcher(
+                        "NAP_PROMPT",
+                        {
+                            "start_time": nap_cfg.get("start_time", "12:45"),
+                            "window_end": nap_cfg.get("window_end", "13:55"),
+                            "duration_minutes": int(nap_cfg.get("duration_minutes", 20)),
+                            "snooze_minutes": int(nap_cfg.get("snooze_minutes", 15)),
+                        },
+                    )
+
+            # 3. 夜间脱屏着陆与防早醒防线
+            in_dawn_guard = is_time_in_window(cur_time, dawn_start_t, curfew_end_t)
+            in_night_curfew = is_time_in_window(cur_time, curfew_start_t, dawn_start_t)
+            in_bedtime = is_time_in_window(cur_time, bedtime_t, curfew_start_t)
+            in_scan = is_time_in_window(cur_time, scan_t, bedtime_t)
+            in_wind_down = is_time_in_window(cur_time, wind_down_t, scan_t)
+            in_bath = is_time_in_window(cur_time, bath_t, wind_down_t)
+            in_calm = is_time_in_window(cur_time, calm_t, bath_t)
+
+            if in_dawn_guard or in_night_curfew or in_bedtime:
+                if self._sleep_suppress_until is None or now >= self._sleep_suppress_until:
+                    if in_dawn_guard:
+                        mode = "dawn_guard"
+                        self.repo.increment_dawn_intercept(logical_date)
+                    elif in_night_curfew:
+                        mode = "curfew"
+                    else:
+                        mode = "bedtime"
+
+                    can_snooze = (mode == "bedtime") and (not day_rec["sleep"].get("snooze_used", False))
+                    epoch = self._enter_modal_locked("BEDTIME")
+                    self.ui_dispatcher(
+                        "SLEEP_BEDTIME",
+                        {
+                            "modal_epoch": epoch,
+                            "mode": mode,
+                            "logical_date": logical_date,
+                            "target_bedtime": sleep_cfg["target_bedtime"],
+                            "curfew_end": sleep_cfg["curfew_end"],
+                            "can_snooze": can_snooze,
+                            "snooze_minutes": int(sleep_cfg.get("snooze_minutes", 15)),
+                            "existing_note": str(day_rec["sleep"].get("elephant_note", "") or ""),
+                            "stretch_done": int(day_rec["stretch"].get("completed_count", 0)),
+                            "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
+                        },
+                    )
+                    return
+
+            elif in_scan:
+                if not day_rec["sleep"].get("scan_notified", False):
+                    self.repo.mark_scan_notified(logical_date)
+                    self.ui_dispatcher(
+                        "SLEEP_SCAN",
+                        {
+                            "scan_time": sleep_cfg.get("scan_time", "21:50"),
+                            "target_bedtime": sleep_cfg["target_bedtime"],
+                        },
+                    )
+
+            elif in_wind_down:
+                if not day_rec["sleep"].get("wind_down_notified", False):
+                    self.repo.mark_wind_down_notified(logical_date)
+                    self.ui_dispatcher(
+                        "SLEEP_WIND_DOWN",
+                        {
+                            "wind_down_time": sleep_cfg["wind_down_time"],
+                            "target_bedtime": sleep_cfg["target_bedtime"],
+                        },
+                    )
+
+            elif in_bath:
+                if not day_rec["sleep"].get("bath_notified", False):
+                    self.repo.mark_bath_notified(logical_date)
+                    self.ui_dispatcher(
+                        "SLEEP_BATH",
+                        {
+                            "bath_time": sleep_cfg.get("bath_time", "21:00"),
+                            "wind_down_time": sleep_cfg["wind_down_time"],
+                        },
+                    )
+
+            elif in_calm:
+                if not day_rec["sleep"].get("calm_notified", False):
+                    self.repo.mark_calm_notified(logical_date)
+                    self.ui_dispatcher(
+                        "SLEEP_CALM",
+                        {
+                            "calm_time": sleep_cfg["calm_time"],
+                            "bath_time": sleep_cfg.get("bath_time", "21:00"),
+                        },
+                    )
+
+            # 4. 日间脑电哨兵热反应联动 + 久坐语音拉伸倒计时
+            eeg_status = self.eeg_listener.get_live_status()
+
+            if self.manual_paused or skip_work_tick:
+                return
+
+            pre_bed_dt = datetime.combine(now.date(), bedtime_t) - timedelta(minutes=5)
+            near_or_past_bedtime = (
+                in_dawn_guard
+                or in_night_curfew
+                or in_bedtime
+                or is_time_in_window(cur_time, pre_bed_dt.time(), bedtime_t)
+            )
+            if near_or_past_bedtime:
+                return
+
+            # 联动 1：仅在真实佩戴头环（wearing_active=True）且触发热反应红灯熔断时接管灭火
+            mono_now = self.mono_fn()
+            wearing_active = bool(eeg_status.get("wearing_active", False))
+            if (
+                wearing_active
+                and eeg_status["state"] == "cooling_recovery"
+                and mono_now >= self._eeg_firefight_cooldown_until
+            ):
+                self._eeg_firefight_cooldown_until = mono_now + 60.0
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._active_is_firefight = True
+                epoch = self._enter_modal_locked("STRETCH")
+                emergency_max = 3
+                emergency_used = int(day_rec["stretch"].get("emergency_resets_used", 0))
+                self.ui_dispatcher(
+                    "STRETCH_SESSION",
+                    {
+                        "modal_epoch": epoch,
+                        "routine": COOLING_FIREFIGHT_ROUTINE,
+                        "duration_sec": self.stretch_duration_sec,
+                        "stretch_done": int(day_rec["stretch"].get("completed_count", 0)),
+                        "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
+                        "target_bedtime": self.cfg["sleep"]["target_bedtime"],
+                        "is_eeg_firefight": True,
+                        "eeg_strain": eeg_status["strain"],
+                        "eeg_retro_15m": self._get_eeg_retro_payload(15.0),
+                        "emergency_resets_left": max(0, emergency_max - emergency_used),
+                        "emergency_resets_max": emergency_max,
+                    },
+                )
+                return
+
+            if not wearing_active:
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+
+            prev_rem = self.work_remaining_sec
+            self.work_remaining_sec -= elapsed_sec
+
+            # 柔和预告机制：在常规拉伸前 30 秒弹出非抢焦点微胶囊，给用户体面收尾当前工作
+            if (
+                self.pre_alert_sec > 0
+                and not self._pre_alert_sent_for_cycle
+                and 0.0 < self.work_remaining_sec <= float(self.pre_alert_sec)
+            ):
+                eeg_cfg = self.cfg.get("eeg", {})
+                in_deep_flow_preview = (
+                    wearing_active
+                    and eeg_status["state"] == "flow_green"
+                    and eeg_status["strain"] < float(eeg_cfg.get("flow_strain_max", 45.0))
+                    and eeg_status["bucket_pct"] < float(eeg_cfg.get("flow_bucket_max", 20.0))
+                    and self._flow_deferred_sec < float(eeg_cfg.get("max_flow_defer_seconds", 900))
+                )
+                if not in_deep_flow_preview:
+                    self._pre_alert_sent_for_cycle = True
+                    next_routine = get_routine_by_index(self._routine_cursor)
+                    self.ui_dispatcher(
+                        "STRETCH_PRE_ALERT",
+                        {
+                            "seconds_left": max(5, int(round(self.work_remaining_sec))),
+                            "routine_title": next_routine.get("title", "语音拉伸"),
+                            "snooze_minutes": max(1, int(round(self.stretch_snooze_sec / 60.0))),
+                        },
+                    )
+
+            if self.work_remaining_sec <= 0:
+                defer_inc = elapsed_sec if prev_rem <= 0 else max(0.0, elapsed_sec - prev_rem)
+                # 联动 2：仅在真实佩戴头环时启用心流保护顺延（摘下头环立即解耦退回常规 35 分钟计时）
+                eeg_cfg = self.cfg.get("eeg", {})
+                if wearing_active:
+                    flow_strain_max = float(eeg_cfg.get("flow_strain_max", 45.0))
+                    flow_bucket_max = float(eeg_cfg.get("flow_bucket_max", 20.0))
+                    max_defer_sec = float(eeg_cfg.get("max_flow_defer_seconds", 900))
+                    pause_sec = float(eeg_cfg.get("natural_pause_seconds", 2.5))
+
+                    in_deep_flow = (
+                        eeg_status["state"] == "flow_green"
+                        and eeg_status["strain"] < flow_strain_max
+                        and eeg_status["bucket_pct"] < flow_bucket_max
+                    )
+                    if in_deep_flow and self._flow_deferred_sec < max_defer_sec:
+                        self._flow_deferred_sec += defer_inc
+                        self.work_remaining_sec = 0.0
+                        return
+                    # 独立 25s 自然敲字停顿等待窗口：非深心流态绝不复用 900s 心流顺延额度
+                    if idle_sec < pause_sec and (self._pause_wait_sec + defer_inc) < 25.0:
+                        self._pause_wait_sec += defer_inc
+                        self.work_remaining_sec = 0.0
+                        return
+
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._active_is_firefight = False
+                self._trigger_stretch_locked(day_rec)
+
+    def _get_eeg_retro_payload(self, minutes: float = 15.0) -> Dict[str, Any]:
+        eeg_cfg = self.cfg.get("eeg", {})
+        if not bool(eeg_cfg.get("enabled", True)):
+            return {}
+        live_online = bool(self.eeg_listener.get_live_status().get("online", False))
+        return get_recent_eeg_retrospective(
+            sdk_root=str(eeg_cfg.get("sdk_root", r"X:\eeg\eeg_alg_sdk")),
+            minutes=minutes,
+            host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
+            ctrl_port=int(eeg_cfg.get("ctrl_port", 9198)),
+            prefer_live=live_online,
+        )
+
+    def _trigger_stretch_locked(self, day_rec: Dict[str, Any]) -> None:
+        routine = get_routine_by_index(self._routine_cursor)
+        epoch = self._enter_modal_locked("STRETCH")
+        self._pre_alert_sent_for_cycle = False
+        emergency_max = 3
+        emergency_used = int(day_rec["stretch"].get("emergency_resets_used", 0))
+        self.ui_dispatcher(
+            "STRETCH_SESSION",
+            {
+                "modal_epoch": epoch,
+                "routine": routine,
+                "duration_sec": self.stretch_duration_sec,
+                "stretch_done": int(day_rec["stretch"].get("completed_count", 0)),
+                "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
+                "target_bedtime": self.cfg["sleep"]["target_bedtime"],
+                "eeg_retro_15m": self._get_eeg_retro_payload(15.0),
+                "emergency_resets_left": max(0, emergency_max - emergency_used),
+                "emergency_resets_max": emergency_max,
+            },
+        )
+
+    def trigger_stretch_now(self) -> None:
+        with self._lock:
+            if self.active_modal is not None:
+                return
+            now = self.clock_fn()
+            logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
+            day_rec = self.repo.get_day_record(logical_date, self.cfg)
+            self._trigger_stretch_locked(day_rec)
+
+    def trigger_nap_now(self, duration_minutes: Optional[int] = None) -> None:
+        """进入黄金午休 20 分钟陪伴模式（期间完全静默久坐提醒与常规脑电打断）。"""
+        with self._lock:
+            if self.active_modal is not None:
+                return
+            dur_sec = (
+                max(60, int(duration_minutes) * 60)
+                if duration_minutes is not None
+                else int(self.nap_duration_sec)
+            )
+            self._pre_alert_sent_for_cycle = False
+            self._nap_snooze_until = None
+            epoch = self._enter_modal_locked("NAP")
+            self.ui_dispatcher(
+                "NAP_SESSION",
+                {
+                    "modal_epoch": epoch,
+                    "duration_sec": dur_sec,
+                    "target_bedtime": self.cfg["sleep"]["target_bedtime"],
+                },
+            )
+
+    def on_nap_snoozed(self) -> None:
+        with self._lock:
+            mins = int(self.cfg.get("nap", {}).get("snooze_minutes", 15))
+            self._nap_snooze_until = self.clock_fn() + timedelta(minutes=mins)
+            logging.info("午休提醒已推迟 %d 分钟", mins)
+
+    def on_nap_skipped(self) -> None:
+        with self._lock:
+            self._nap_snooze_until = None
+            self.repo.record_nap_result(completed=False, skipped=True, now=self.clock_fn())
+            logging.info("用户跳过今日午休提醒")
+
+    def on_nap_finished(self, completed: bool, actual_minutes: int = 0) -> None:
+        with self._lock:
+            try:
+                now = self.clock_fn()
+                self.repo.record_nap_result(
+                    completed=completed,
+                    duration_minutes=actual_minutes,
+                    skipped=not completed,
+                    now=now,
+                )
+            except Exception:
+                logging.error("处理午休结束回调异常", exc_info=True)
+            finally:
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._pre_alert_sent_for_cycle = False
+                self._active_is_firefight = False
+                self._clear_away_tracking_locked()
+                # 午休完成后满血重置下午久坐计时，绝不刚醒就被拉伸轰炸
+                self.work_remaining_sec = float(self.work_total_sec)
+                self.active_modal = None
+                logging.info("午休模式结束: completed=%s, actual_minutes=%d", completed, actual_minutes)
+
+    def trigger_bedtime_preview(self) -> None:
+        with self._lock:
+            if self.active_modal is not None:
+                return
+            now = self.clock_fn()
+            logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
+            day_rec = self.repo.get_day_record(logical_date, self.cfg)
+            epoch = self._enter_modal_locked("BEDTIME")
+            self.ui_dispatcher(
+                "SLEEP_BEDTIME",
+                {
+                    "modal_epoch": epoch,
+                    "mode": "bedtime",
+                    "logical_date": logical_date,
+                    "target_bedtime": self.cfg["sleep"]["target_bedtime"],
+                    "curfew_end": self.cfg["sleep"]["curfew_end"],
+                    "can_snooze": True,
+                    "snooze_minutes": int(self.cfg["sleep"].get("snooze_minutes", 15)),
+                    "existing_note": str(day_rec["sleep"].get("elephant_note", "") or ""),
+                    "stretch_done": int(day_rec["stretch"].get("completed_count", 0)),
+                    "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
+                },
+            )
+
+    def on_stretch_finished(self, completed: bool, routine_id: str) -> None:
+        with self._lock:
+            try:
+                now = self.clock_fn()
+                is_firefight = (routine_id == COOLING_FIREFIGHT_ROUTINE["id"]) or self._active_is_firefight
+                self.repo.record_stretch(completed=completed, routine_id=routine_id, now=now)
+                if completed and not is_firefight:
+                    self._routine_cursor += 1
+                if is_firefight:
+                    # 无论手动完成还是倒计时自然结束，一律从结束时刻重设 60s 冷却锁，防止异步销假期间秒级重弹
+                    self._eeg_firefight_cooldown_until = self.mono_fn() + 60.0
+                    if completed:
+                        eeg_cfg = self.cfg.get("eeg", {})
+                        send_jitai_ack_break_async(
+                            host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
+                            port=int(eeg_cfg.get("ws_port", 9090)),
+                            ctrl_port=int(eeg_cfg.get("ctrl_port", 9198)),
+                        )
+            except Exception:
+                logging.error("处理拉伸结束回调异常", exc_info=True)
+            finally:
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._pre_alert_sent_for_cycle = False
+                self._active_is_firefight = False
+                self._clear_away_tracking_locked()
+                self.work_remaining_sec = float(self.work_total_sec)
+                self.active_modal = None
+                logging.info("拉伸轮次结束: completed=%s, routine=%s", completed, routine_id)
+
+    def on_stretch_pre_alert_snoozed(self) -> None:
+        """仅处理 30 秒预告胶囊上的「推迟 5m」：严格不触碰其他活动模态（如 BEDTIME/NAP/MORNING）。"""
+        with self._lock:
+            if self.active_modal not in (None, "STRETCH"):
+                logging.info("当前已有模态 %s 激活，忽略滞后预告胶囊推迟操作", self.active_modal)
+                return
+            try:
+                self._eeg_firefight_cooldown_until = max(
+                    self._eeg_firefight_cooldown_until,
+                    self.mono_fn() + float(self.stretch_snooze_sec),
+                )
+                eeg_cfg = self.cfg.get("eeg", {})
+                if bool(eeg_cfg.get("enabled", True)):
+                    snooze_mins = max(1, int(round(self.stretch_snooze_sec / 60.0)))
+                    notify_eeg_sentinel(
+                        "snooze",
+                        host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
+                        ctrl_port=int(eeg_cfg.get("ctrl_port", 9198)),
+                        minutes=snooze_mins,
+                    )
+            except Exception:
+                logging.error("处理预告胶囊推迟联动异常", exc_info=True)
+            finally:
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._pre_alert_sent_for_cycle = False
+                self._active_is_firefight = False
+                self._clear_away_tracking_locked()
+                self.work_remaining_sec = float(self.stretch_snooze_sec)
+                # 若恰巧在 200ms 队列竞态窗口已入队 STRETCH_SESSION，递增 epoch 并清锁使滞后入队自动作废
+                if self.active_modal == "STRETCH":
+                    self._modal_epoch += 1
+                    self.active_modal = None
+                logging.info("已通过 30s 预告胶囊推迟拉伸 %d 秒", self.stretch_snooze_sec)
+
+    def on_stretch_snoozed(self) -> None:
+        with self._lock:
+            try:
+                self._eeg_firefight_cooldown_until = max(
+                    self._eeg_firefight_cooldown_until,
+                    self.mono_fn() + float(self.stretch_snooze_sec),
+                )
+                eeg_cfg = self.cfg.get("eeg", {})
+                if bool(eeg_cfg.get("enabled", True)):
+                    snooze_mins = max(1, int(round(self.stretch_snooze_sec / 60.0)))
+                    ok = notify_eeg_sentinel(
+                        "snooze",
+                        host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
+                        ctrl_port=int(eeg_cfg.get("ctrl_port", 9198)),
+                        minutes=snooze_mins,
+                    )
+                    if ok:
+                        logging.info("已同步通知脑电哨兵免打扰推迟 %d 分钟", snooze_mins)
+            except Exception:
+                logging.error("处理拉伸推迟联动异常", exc_info=True)
+            finally:
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._pre_alert_sent_for_cycle = False
+                self._active_is_firefight = False
+                self._clear_away_tracking_locked()
+                self.work_remaining_sec = float(self.stretch_snooze_sec)
+                self.active_modal = None
+                logging.info("拉伸提醒已推迟 %d 秒", self.stretch_snooze_sec)
+
+    def on_stretch_emergency_reset(self, routine_id: str) -> None:
+        """紧急跳过本轮并重置整轮久坐倒计时（每日限 3 次，不点亮今日勋章）。"""
+        with self._lock:
+            left = 0
+            try:
+                now = self.clock_fn()
+                left = self.repo.record_stretch_emergency_reset(now=now, daily_limit=3)
+                self._eeg_firefight_cooldown_until = max(
+                    self._eeg_firefight_cooldown_until,
+                    self.mono_fn() + float(self.work_total_sec),
+                )
+                eeg_cfg = self.cfg.get("eeg", {})
+                if bool(eeg_cfg.get("enabled", True)):
+                    reset_mins = max(1, int(round(self.work_total_sec / 60.0)))
+                    notify_eeg_sentinel(
+                        "snooze",
+                        host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
+                        ctrl_port=int(eeg_cfg.get("ctrl_port", 9198)),
+                        minutes=reset_mins,
+                    )
+            except Exception:
+                logging.error("处理拉伸紧急重置回调异常", exc_info=True)
+            finally:
+                self._flow_deferred_sec = 0.0
+                self._pause_wait_sec = 0.0
+                self._pre_alert_sent_for_cycle = False
+                self._active_is_firefight = False
+                self._clear_away_tracking_locked()
+                self.work_remaining_sec = float(self.work_total_sec)
+                self.active_modal = None
+                logging.info(
+                    "已触发紧急整轮重置(不亮勋章): routine=%s, 今日剩余配额=%d",
+                    routine_id,
+                    left,
+                )
+
+    def on_bedtime_confirm_sleep(self, elephant_note: str = "") -> bool:
+        """用户寄存明早大象任务并点击『晚安，立即锁屏去冥想』。返回是否调用系统锁屏。"""
+        with self._lock:
+            now = self.clock_fn()
+            self.repo.record_bedtime_lock(elephant_note=elephant_note, now=now)
+            self._sleep_suppress_until = now + timedelta(minutes=3)
+            self._clear_away_tracking_locked()
+            self.active_modal = None
+            return bool(self.cfg["sleep"].get("auto_lock_screen", True))
+
+    def on_bedtime_snooze(self) -> None:
+        with self._lock:
+            now = self.clock_fn()
+            logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
+            self.repo.mark_bedtime_snooze_used(logical_date)
+            mins = int(self.cfg["sleep"].get("snooze_minutes", 15))
+            self._sleep_suppress_until = now + timedelta(minutes=mins)
+            self._clear_away_tracking_locked()
+            self.active_modal = None
+            logging.info("已启用睡前紧急收尾延时 %d 分钟", mins)
+
+    def on_bedtime_dismissed_in_curfew(self) -> None:
+        with self._lock:
+            now = self.clock_fn()
+            interval = int(self.cfg["sleep"].get("curfew_interval_minutes", 10))
+            if self.test_mode:
+                interval = 1
+            self._sleep_suppress_until = now + timedelta(minutes=interval)
+            self._clear_away_tracking_locked()
+            self.active_modal = None
+            logging.info("宵禁/防早醒劝睡暂时关闭，%d 分钟后将再次提醒", interval)
+
+    def on_morning_checkin_done(self, sleep_date: str, tier: Optional[str]) -> None:
+        with self._lock:
+            if tier in ("on_time", "slightly_late", "late"):
+                self.repo.record_morning_sleep_checkin(sleep_date, tier)
+                logging.info("昨夜(%s)真实睡眠确认完成: %s", sleep_date, tier)
+            self._clear_away_tracking_locked()
+            self.active_modal = None

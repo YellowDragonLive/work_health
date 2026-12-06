@@ -1,21 +1,16 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
 
 set "PYTHON=C:\Users\13410\.conda\envs\work_health\python.exe"
 
 echo ========================================================
-echo   Health Assistant - Work Health
+echo   Work Health v3.1 - Calibrated Sleep & Stretch
+echo   Sleep : 20:30 Calm / 21:30 Mg / 22:00 Lock / 06:00 Wake
 echo   Python: %PYTHON%
 echo ========================================================
 
 if not exist "%PYTHON%" (
-    echo [ERROR] work_health conda env not found:
-    echo   %PYTHON%
-    echo.
-    echo Please create it first:
-    echo   conda create -n work_health python=3.10
-    echo   conda install -n work_health -c conda-forge pystray pillow
+    echo [ERROR] work_health conda env not found: %PYTHON%
     pause
     exit /b 1
 )
