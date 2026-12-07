@@ -1,18 +1,16 @@
 """脑电神经反馈与 JITAI 办公哨兵跨项目零依赖桥接模块。
 
-对接协议（与 X:\\eeg\\eeg_alg_sdk 完全一致，不引入任何第三方依赖）：
+对接协议（与 X:\\eeg\\eeg_sentinel & eeg_alg_sdk 完全一致，纯标准库零第三方依赖）：
 1. EegSentinelListener: 非阻塞监听 127.0.0.1:9199 的 0.5s UDP JSON 广播，具备鲜活度超时降级门控。
-2. send_jitai_ack_break_async: 纯标准库 RFC 6455 极简本地 WebSocket 客户端，在完成灭火后反向通知 9090 销假。
-3. read_today_eeg_summary: 只读解析离线账本 jitai_YYYYMMDD.jsonl 与 history_index.json，供看板展示客观战绩。
+2. notify_eeg_sentinel / query_eeg_sentinel_status: 通过本地 UDP 9198 控制口发送推迟/销假指令与查询实时快照。
+3. read_today_eeg_summary / read_recent_eeg_telemetry: 只读解析离线账本与最近 15 分钟连续遥测。
 """
 
-import base64
 import json
 import logging
 import math
 import os
 import socket
-import struct
 import threading
 import time
 from datetime import date
@@ -177,80 +175,6 @@ class EegSentinelListener:
                 self._sock = None
 
 
-def _build_ws_client_frame(opcode: int, payload: bytes) -> bytes:
-    """构造 RFC 6455 客户端掩码帧（FIN=1）。"""
-    length = len(payload)
-    mask_key = os.urandom(4)
-    header = bytearray([0x80 | (opcode & 0x0F)])
-    if length < 126:
-        header.append(0x80 | length)
-    elif length < 65536:
-        header.append(0x80 | 126)
-        header.extend(struct.pack("!H", length))
-    else:
-        header.append(0x80 | 127)
-        header.extend(struct.pack("!Q", length))
-    header.extend(mask_key)
-    masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
-    return bytes(header) + masked
-
-
-def _send_ws_text_once(host: str, port: int, payload_text: str, timeout: float = 1.0) -> bool:
-    """使用纯 Python 标准库向本地 WebSocket 服务发送一条掩码文本帧并完成 RFC 6455 优雅关闭握手。"""
-    target_host = "127.0.0.1" if host in ("", "0.0.0.0") else host
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
-    try:
-        sock.connect((target_host, int(port)))
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        handshake = (
-            f"GET / HTTP/1.1\r\n"
-            f"Host: {target_host}:{port}\r\n"
-            f"Upgrade: websocket\r\n"
-            f"Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            f"Sec-WebSocket-Version: 13\r\n\r\n"
-        ).encode("ascii")
-        sock.sendall(handshake)
-
-        # 读取完整 HTTP 握手响应头直至 \r\n\r\n
-        resp = b""
-        while b"\r\n\r\n" not in resp and len(resp) < 4096:
-            chunk = sock.recv(1024)
-            if not chunk:
-                break
-            resp += chunk
-        status_line = resp.split(b"\r\n", 1)[0]
-        if b" 101 " not in status_line:
-            return False
-
-        # 1. 发送掩码文本帧 (opcode=0x1)
-        sock.sendall(_build_ws_client_frame(0x1, payload_text.encode("utf-8")))
-
-        # 2. 发送掩码 Close 帧 (opcode=0x8, status=1000 Normal Closure) 并半关闭写端，
-        # 避免 Windows Winsock 在接收缓冲存在未读下行帧时直接发出 TCP RST 导致服务端丢包
-        sock.sendall(_build_ws_client_frame(0x8, struct.pack("!H", 1000)))
-        try:
-            sock.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-        sock.settimeout(0.15)
-        try:
-            for _ in range(4):
-                if not sock.recv(1024):
-                    break
-        except OSError:
-            pass
-        return True
-    except OSError:
-        return False
-    finally:
-        try:
-            sock.close()
-        except OSError:
-            pass
-
-
 def _normalize_local_host(host: str) -> str:
     h = str(host or "").strip()
     return "127.0.0.1" if h in ("", "0.0.0.0") else h
@@ -312,23 +236,12 @@ def query_eeg_sentinel_status(
 
 def send_jitai_ack_break_async(
     host: str = "127.0.0.1",
-    port: int = 9090,
     ctrl_port: int = 9198,
 ) -> None:
-    """向脑电哨兵发送物理灭火销假指令：首选 UDP 9198，后台静默兼容旧版网页 WS 9090。"""
+    """向独立桌面脑电哨兵 UDP 控制口（9198）发送物理灭火销假指令。"""
     target_host = _normalize_local_host(host)
-    udp_ok = notify_eeg_sentinel("ack_break", host=target_host, ctrl_port=ctrl_port)
-    if udp_ok:
+    if notify_eeg_sentinel("ack_break", host=target_host, ctrl_port=ctrl_port):
         logging.info("已通过本地 UDP(%s:%d) 通知脑电哨兵销假(ack_break)", target_host, ctrl_port)
-
-    def _ws_fallback_worker() -> None:
-        ok = _send_ws_text_once(target_host, port, json.dumps({"cmd": "jitai_ack_break"}))
-        if ok:
-            logging.info("已通过本地 WebSocket(%s:%d) 反向通知网页脑电哨兵销假", target_host, port)
-        else:
-            logging.debug("本地 WebSocket(%s:%d) 未开启（日常独立哨兵走 UDP %d）", target_host, port, ctrl_port)
-
-    threading.Thread(target=_ws_fallback_worker, name="EegAckBreak", daemon=True).start()
 
 
 def _mean_or_zero(vals: List[float]) -> float:

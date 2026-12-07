@@ -87,32 +87,19 @@ NAP_WAKE_VOICE_SCRIPT = (
     "精神饱满地迎接下午吧。"
 )
 
-# 20:30 ~ 22:00 睡前 90 分钟「零电子·脱屏着陆清单」（用具体舒服的线下事替代摸屏幕）
-OFFLINE_EVENING_RITUALS = [
-    {
-        "slot": "20:30 - 21:00",
-        "title": "🍵 服茶氨酸 + 清台装包",
-        "action": "吞服 1 粒茶氨酸；清理桌面水杯杂物，备好明早爬山的鞋服与水壶，电脑工作收尾。",
-    },
-    {
-        "slot": "21:00 - 21:30",
-        "title": "🛁 温水洗浴/泡脚 + 爬山小腿松解",
-        "action": "提前锁屏离开书房！洗热水澡或 40°C 泡脚 15 分钟（扩张血管降核心体温），揉按小腿筋膜。",
-    },
-    {
-        "slot": "21:30 - 21:50",
-        "title": "📖 服甘氨酸镁 (1~2 粒) + 暖灯翻纸质书",
-        "action": "手机留客厅充电！随温水服甘氨酸镁 1~2 粒（120~240mg，无需褪黑素），在床头暖黄小灯下翻 10 页纸质闲书。",
-    },
-    {
-        "slot": "21:50 - 22:00",
-        "title": "🛌 关灯躺平 + 沉重感扫描（不数数字）",
-        "action": "完全不数数，鼻子轻吸缓慢长呼，呼气感受：眼皮变沉 ➔ 下巴松开 ➔ 双肩陷进床垫 ➔ 小腿像暖沙沉下去。",
-    },
-]
+AI_PREP_VOICE_SCRIPT = (
+    "现在是晚上七点半，距离八点半脱屏还有一小时。"
+    "请花十分钟和 AI 一起拟好明早六点的无人值守任务清单存入派单舱。"
+    "明早六点起床一键发给 AI 干活，九点半晨峰退去再回来验收成果，今晚和明早都不用你操心动脑。"
+)
+
+BP_RELIEF_PROMPT_VOICE_SCRIPT = (
+    "现在进入护血管减压窗口。建议起身做三分钟循证血管减压操，"
+    "温和释放一氧化氮舒张末梢血管，松开太阳穴与后槽牙，给舒张压松绑。"
+)
 
 DEFAULT_CONFIG = {
-    "schema_version": 9,
+    "schema_version": 10,
     "current_week": 1,
     "nap": {
         "enabled": True,
@@ -122,6 +109,7 @@ DEFAULT_CONFIG = {
         "snooze_minutes": 15,
     },
     "sleep": {
+        "ai_prep_time": "19:30",          # 节点0：19:30 与 AI 拟好明早 06:00 无人值守任务单（消灭算力空置焦虑）
         "calm_time": "20:30",             # 节点1：服茶氨酸 + 备好明早爬山装备/清桌面
         "bath_time": "21:00",             # 节点2：推荐提前锁屏离桌！去温水洗澡/泡脚+放松爬山肌群
         "wind_down_time": "21:30",        # 节点3：服甘氨酸镁(1~2粒)，手机留客厅，翻纸质书
@@ -141,6 +129,8 @@ DEFAULT_CONFIG = {
         "pre_alert_seconds": 30,
         "snooze_minutes": 5,
         "quick_snooze_seconds": 60,
+        "bp_morning_time": "11:15",       # 上午攻坚中段血管减压操加餐提醒点
+        "bp_relief_time": "16:45",        # 傍晚血压小高峰专属 3 分钟血管减压操提醒点
         "daily_target": 5,
         "idle_pause_seconds": 900,
     },
@@ -149,7 +139,6 @@ DEFAULT_CONFIG = {
         "udp_host": "127.0.0.1",
         "udp_port": 9199,
         "ctrl_port": 9198,
-        "ws_port": 9090,
         "sdk_root": r"X:\eeg\eeg_alg_sdk",
         "flow_strain_max": 45.0,
         "flow_bucket_max": 20.0,

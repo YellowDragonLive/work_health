@@ -2,11 +2,28 @@
 
 import tkinter as tk
 from core.media import BgmPlayer, VoiceAnnouncer
-from core.stretches import STRETCH_ROUTINES, get_routine_by_index
+from core.stretches import (
+    BP_RELIEF_ROUTINE_IDS,
+    STRETCH_ROUTINES,
+    get_bp_relief_routine,
+    get_routine_by_index,
+)
 
 
 def test_stretch_routines_have_three_voice_steps():
-    assert len(STRETCH_ROUTINES) == 4
+    assert len(STRETCH_ROUTINES) == 8
+    assert len(BP_RELIEF_ROUTINE_IDS) == 4
+    # 验证奇偶 1:1 交替：奇数下标全部为循证血管/迷走减压操，偶数下标为筋膜关节松解
+    for idx in range(8):
+        r = get_routine_by_index(idx)
+        if idx % 2 == 1:
+            assert r["id"] in BP_RELIEF_ROUTINE_IDS
+        else:
+            assert r["id"] not in BP_RELIEF_ROUTINE_IDS
+
+    seen_bp = {get_bp_relief_routine(i)["id"] for i in range(4)}
+    assert seen_bp == set(BP_RELIEF_ROUTINE_IDS)
+
     bilateral_count = 0
     for idx in range(8):
         routine = get_routine_by_index(idx)
@@ -18,7 +35,7 @@ def test_stretch_routines_have_three_voice_steps():
             if s.get("is_bilateral"):
                 assert s.get("mid_voice"), f"{s['name']} 缺少半程自动换边语音 mid_voice"
                 bilateral_count += 1
-    assert bilateral_count >= 5
+    assert bilateral_count >= 8
 
 
 def test_voice_announcer_worker_lifecycle():
@@ -82,7 +99,7 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
         s_win._complete_stretch()
         assert finished == [(True, "hip_iliopsoas")]
 
-        # 3. 测试 22:00 大象停车场锁屏回调与 dawn_guard 模式渲染
+        # 3. 测试 22:00 大象停车场锁屏回调、Shift+Enter 换行不误触锁屏与 dawn_guard 模式渲染
         saved_notes = []
         b_win = BedtimeFullscreenWindow(
             parent=root,
@@ -100,23 +117,55 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
             on_curfew_dismiss=lambda: None,
         )
         b_win.show()
-        root.update_idletasks()
-        b_win._handle_sleep_now()
+        root.update()
+        # 模拟在多行文本框内按下 Shift+Return：必须只换行、绝不冒泡触发锁屏关闭窗口！
+        b_win.entry_note.focus_force()
+        b_win.entry_note.event_generate("<Shift-Return>")
+        root.update()
+        assert b_win._closed is False
+        assert saved_notes == []
+        # 纯 Return 则正常保存并触发锁屏
+        b_win.entry_note.event_generate("<Return>")
+        root.update()
+        assert b_win._closed is True
         assert saved_notes == ["测试Google Ultra"]
 
-        # 4. 测试带大象头等舱兑现的晨起睡眠确认卡片
+        # 4. 测试带 AI 派单兑现与剪贴板一键复制的晨起睡眠确认卡片
         checked = []
         m_dlg = MorningCheckinDialog(
             parent=root,
             sleep_date="2026-12-02",
-            elephant_note="测试Google Ultra",
+            elephant_note="第一项：跑回归单测\n第二项：整理报告",
             target_bedtime="22:00",
             on_submit=lambda d, t: checked.append((d, t)),
         )
         m_dlg.show()
         root.update_idletasks()
+        m_dlg._copy_dispatch_note()
+        assert root.clipboard_get() == "第一项：跑回归单测\n第二项：整理报告"
         m_dlg._choose("on_time")
         assert checked == [("2026-12-02", "on_time")]
+
+        # 5. 测试 AI 派单舱多行保存与 11:15/16:45 血管减压操浮窗生命周期
+        from ui.nap_window import dismiss_active_bp_prompt, show_bp_relief_prompt_toast
+        from ui.sleep_window import open_ai_dispatch_planner
+
+        planner = open_ai_dispatch_planner(parent=root, repo=repo)
+        assert planner.is_alive()
+        planner._insert_template()
+        planner._save_and_close()
+        assert "09:30" in repo.get_ai_dispatch_plan()
+
+        bp_started = []
+        show_bp_relief_prompt_toast(
+            parent=root,
+            bp_relief_time="16:45",
+            routine_title="减压流 E · 靠墙浅蹲",
+            voice=voice,
+            on_start_bp_relief=lambda: bp_started.append(True),
+        )
+        root.update_idletasks()
+        dismiss_active_bp_prompt()
     finally:
         voice.shutdown()
         root.destroy()
@@ -298,7 +347,6 @@ def test_emergency_reset_daily_limit_and_scheduler_full_reset(tmp_path):
     )
     cfg = repo.load_config()
     cfg["eeg"]["ctrl_port"] = 1
-    cfg["eeg"]["ws_port"] = 1
     repo.save_config(cfg)
 
     fixed_now = datetime(2026, 12, 6, 14, 0, 0)

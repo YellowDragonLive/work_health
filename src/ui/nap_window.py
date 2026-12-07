@@ -10,6 +10,7 @@ import tkinter as tk
 from typing import Callable, Optional
 
 from core.config import (
+    BP_RELIEF_PROMPT_VOICE_SCRIPT,
     NAP_PROMPT_VOICE_SCRIPT,
     NAP_START_VOICE_SCRIPT,
     NAP_WAKE_VOICE_SCRIPT,
@@ -19,6 +20,7 @@ from ui.theme import DayTheme as DC, Fonts as F, NapTheme as NP
 
 _active_pre_alert: Optional[tk.Toplevel] = None
 _active_nap_prompt: Optional[tk.Toplevel] = None
+_active_bp_prompt: Optional[tk.Toplevel] = None
 
 
 def dismiss_active_pre_alert() -> None:
@@ -39,6 +41,19 @@ def dismiss_active_nap_prompt() -> None:
     global _active_nap_prompt
     win = _active_nap_prompt
     _active_nap_prompt = None
+    if win is not None:
+        try:
+            if win.winfo_exists():
+                win.destroy()
+        except tk.TclError:
+            pass
+
+
+def dismiss_active_bp_prompt() -> None:
+    """立即销毁残留的全天护血管减压操邀请浮窗。"""
+    global _active_bp_prompt
+    win = _active_bp_prompt
+    _active_bp_prompt = None
     if win is not None:
         try:
             if win.winfo_exists():
@@ -298,6 +313,115 @@ def show_nap_prompt_toast(
     toast.after(35000, lambda: toast.winfo_exists() and dismiss_active_nap_prompt())
 
 
+def show_bp_relief_prompt_toast(
+    parent: tk.Tk,
+    bp_relief_time: str,
+    routine_title: str,
+    voice: VoiceAnnouncer,
+    on_start_bp_relief: Callable[[], None],
+) -> None:
+    """11:15 & 16:45 全天护血管加餐：3 分钟循证血管减压操（靠墙浅蹲/迷走握拳/太阳穴共振/扩胸抖动）柔和邀请卡。"""
+    global _active_bp_prompt
+    dismiss_active_bp_prompt()
+
+    voice.speak(BP_RELIEF_PROMPT_VOICE_SCRIPT, rate_override=-1)
+
+    toast = tk.Toplevel(parent)
+    _active_bp_prompt = toast
+    toast.overrideredirect(True)
+    toast.attributes("-topmost", True)
+    toast.configure(bg=DC.ACCENT_BRIGHT)
+
+    w, h = 508, 190
+    sw = toast.winfo_screenwidth()
+    toast.geometry(f"{w}x{h}+{sw - w - 28}+36")
+
+    inner = tk.Frame(toast, bg=DC.BG_CARD, padx=20, pady=15)
+    inner.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+
+    top_row = tk.Frame(inner, bg=DC.BG_CARD)
+    top_row.pack(fill=tk.X)
+
+    tk.Label(
+        top_row,
+        text=f"💓 {bp_relief_time} 护血管减压加餐 · 3 分钟循证减压操",
+        font=F.H3,
+        fg=DC.ACCENT_BRIGHT,
+        bg=DC.BG_CARD,
+    ).pack(side=tk.LEFT)
+
+    def _close_quiet() -> None:
+        voice.stop()
+        dismiss_active_bp_prompt()
+
+    tk.Button(
+        top_row,
+        text="✕",
+        command=_close_quiet,
+        font=F.SMALL,
+        fg=DC.FG_MUTED,
+        bg=DC.BG_CARD,
+        activebackground=DC.BG_HOVER,
+        activeforeground=DC.FG_MAIN,
+        relief="flat",
+        bd=0,
+        cursor="hand2",
+    ).pack(side=tk.RIGHT)
+
+    tk.Label(
+        inner,
+        text=(
+            f"本轮专享：{routine_title}\n"
+            "4 套医学降压流轮换（靠墙浅蹲 / 迷走握拳 / 太阳穴松颌共振 / 扩胸抖动），慢呼气严禁憋气，给舒张压松绑。"
+        ),
+        font=F.BODY,
+        fg=DC.FG_SUB,
+        bg=DC.BG_CARD,
+        wraplength=460,
+        justify="left",
+    ).pack(anchor="w", pady=(8, 12))
+
+    btn_row = tk.Frame(inner, bg=DC.BG_CARD)
+    btn_row.pack(fill=tk.X)
+
+    def _go_bp() -> None:
+        voice.stop()
+        dismiss_active_bp_prompt()
+        on_start_bp_relief()
+
+    tk.Button(
+        btn_row,
+        text="💓 立即跟练 3 分钟血管减压操",
+        command=_go_bp,
+        font=F.SMALL,
+        fg="#041c13",
+        bg=DC.ACCENT_BRIGHT,
+        activebackground=DC.ACCENT,
+        activeforeground="#041c13",
+        relief="flat",
+        padx=14,
+        pady=5,
+        cursor="hand2",
+    ).pack(side=tk.LEFT, padx=(0, 8))
+
+    tk.Button(
+        btn_row,
+        text="稍后在看板/托盘开启",
+        command=_close_quiet,
+        font=F.SMALL,
+        fg=DC.FG_MUTED,
+        bg=DC.BG_STEP_IDLE,
+        activebackground=DC.BG_HOVER,
+        activeforeground=DC.FG_MAIN,
+        relief="flat",
+        padx=12,
+        pady=5,
+        cursor="hand2",
+    ).pack(side=tk.RIGHT)
+
+    toast.after(35000, lambda: toast.winfo_exists() and dismiss_active_bp_prompt())
+
+
 class NapSessionWindow:
     """午后 20 分钟黄金小憩 / NSDR 护航全屏窗（静谧深靛暮光 + 轻柔颂钵可选 + 温和唤醒）。"""
 
@@ -328,6 +452,7 @@ class NapSessionWindow:
     def show(self) -> None:
         dismiss_active_pre_alert()
         dismiss_active_nap_prompt()
+        dismiss_active_bp_prompt()
         pause_external_media()
 
         # 启动极轻柔 Delta 颂钵护航（有 Audio Ducking，开场语音播报时自动压低）

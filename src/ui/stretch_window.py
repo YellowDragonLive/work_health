@@ -12,7 +12,11 @@ from typing import Any, Callable, Dict, List, Optional
 from core.eeg_bridge import EegSentinelListener
 from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
 from core.runtime import get_idle_seconds
-from ui.nap_window import dismiss_active_pre_alert
+from ui.nap_window import (
+    dismiss_active_bp_prompt,
+    dismiss_active_nap_prompt,
+    dismiss_active_pre_alert,
+)
 from ui.theme import DayTheme as C, Fonts as F
 
 
@@ -84,6 +88,8 @@ class StretchSessionWindow:
 
     def show(self) -> None:
         dismiss_active_pre_alert()
+        dismiss_active_nap_prompt()
+        dismiss_active_bp_prompt()
         pause_external_media()
         self._current_bgm_name = self.bgm.play_soft_chime() or ""
 

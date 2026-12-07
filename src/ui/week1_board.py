@@ -31,6 +31,8 @@ def open_week1_dashboard(
     eeg_listener: Optional[EegSentinelListener] = None,
     on_trigger_nap: Optional[Callable[[], None]] = None,
     get_status_snapshot: Optional[Callable[[], Dict[str, Any]]] = None,
+    on_trigger_bp_relief: Optional[Callable[[], None]] = None,
+    on_open_ai_planner: Optional[Callable[[], None]] = None,
 ) -> None:
     """单例化打开或置顶第一周筑基看板。"""
     global _active_board
@@ -46,8 +48,16 @@ def open_week1_dashboard(
         eeg_listener=eeg_listener,
         on_trigger_nap=on_trigger_nap,
         get_status_snapshot=get_status_snapshot,
+        on_trigger_bp_relief=on_trigger_bp_relief,
+        on_open_ai_planner=on_open_ai_planner,
     )
     _active_board.show()
+
+
+def refresh_active_dashboard_if_open() -> None:
+    """若看板当前处于打开状态，原地刷新其数据展示（供派单舱保存后回调）。"""
+    if _active_board is not None and _active_board.is_alive():
+        _active_board._render_content()
 
 
 class Week1Dashboard:
@@ -63,6 +73,8 @@ class Week1Dashboard:
         eeg_listener: Optional[EegSentinelListener] = None,
         on_trigger_nap: Optional[Callable[[], None]] = None,
         get_status_snapshot: Optional[Callable[[], Dict[str, Any]]] = None,
+        on_trigger_bp_relief: Optional[Callable[[], None]] = None,
+        on_open_ai_planner: Optional[Callable[[], None]] = None,
     ):
         self.parent = parent
         self.repo = repo
@@ -70,6 +82,8 @@ class Week1Dashboard:
         self.on_trigger_stretch = on_trigger_stretch
         self.on_trigger_bedtime = on_trigger_bedtime
         self.on_trigger_nap = on_trigger_nap
+        self.on_trigger_bp_relief = on_trigger_bp_relief
+        self.on_open_ai_planner = on_open_ai_planner
         self.get_status_snapshot = get_status_snapshot
         self.eeg_listener = eeg_listener
         self.win: Optional[tk.Toplevel] = None
@@ -331,13 +345,16 @@ class Week1Dashboard:
         now_t = datetime.now().time()
         nap_start_t = parse_hhmm(summary.get("nap_start_time", "12:45"), dt_time(12, 45))
         nap_end_t = parse_hhmm(summary.get("nap_window_end", "13:55"), dt_time(13, 55))
-        calm_t = parse_hhmm(summary.get("calm_time", "20:30"), dt_time(20, 30))
+        bp_relief_str = str(summary.get("bp_relief_time", "16:45"))
+        bp_relief_t = parse_hhmm(bp_relief_str, dt_time(16, 45))
+        ai_prep_str = str(summary.get("ai_prep_time", "19:30"))
+        ai_prep_t = parse_hhmm(ai_prep_str, dt_time(19, 30))
         dawn_end_t = parse_hhmm(summary.get("curfew_end", "06:00"), dt_time(6, 0))
 
-        # 按人体「晨峰(06:00-09:30) + 黄金稳态(09:30-12:45) + 午休 + 下午稳态(14:00-16:30) + 傍晚降档(16:30-20:30) + 夜间着陆」切分
-        if now_t < dawn_end_t or now_t >= calm_t:
+        # 按「06:00派AI+晨峰散步 ➔ 09:30验AI成果+攻坚 ➔ 12:45午休 ➔ 14:00稳态推进 ➔ 16:45降压操+降档 ➔ 19:30拟AI单·脱屏整觉」切分
+        if now_t < dawn_end_t or now_t >= ai_prep_t:
             cur_phase = 5
-        elif now_t >= dt_time(16, 30):
+        elif now_t >= bp_relief_t:
             cur_phase = 4
         elif now_t >= nap_end_t:
             cur_phase = 3
@@ -351,21 +368,21 @@ class Week1Dashboard:
         today_item = summary["history"][-1]
         nap_tag = "✓已午休" if today_item.get("nap_completed") else f"{summary.get('nap_start_time', '12:45')} 午休{summary.get('nap_duration_minutes', 20)}m"
         nodes = [
-            ("🌅 06:00-09:30 晨峰轻启", C.AMBER),
-            ("⚡ 09:30-12:30 黄金攻坚", C.ACCENT_BRIGHT),
+            ("🌅 06:00 派AI+晨峰散步", C.AMBER),
+            ("⚡ 09:30 验AI成果+攻坚", C.ACCENT_BRIGHT),
             (f"☁️ {nap_tag}", NP.INDIGO_SOFT),
-            ("🌿 14:30-16:30 稳态推进", C.ACCENT_BRIGHT),
-            ("🌇 16:30-19:00 傍晚降档", C.AMBER),
-            (f"🌙 {summary['calm_time']}-{summary['target_bedtime']} 脱屏整觉", C.CYAN),
+            ("🌿 14:00 稳态推进", C.ACCENT_BRIGHT),
+            (f"💓 {bp_relief_str} 降压操+降档", C.AMBER),
+            (f"🤖 {ai_prep_str} 拟AI单·整觉", C.CYAN),
         ]
 
         phase_guides = [
-            "💓 晨峰护血管：刚醒血管偏硬，宜轻量梳理、平路散步，把最烧脑的硬骨头留到 09:30 黄金稳态窗",
-            "⚡ 黄金攻坚窗：晨峰已退、血管最稳且前额叶最清醒，集中攻克核心难题（保持 35m 语音拉伸）",
+            "🌅 晨峰零动脑护血管：起床一键复制昨晚拟好的 AI 派单让它干活，自己去户外平路散步，绝不在晨峰烧脑",
+            "⚡ 09:30 黄金稳态窗：晨峰已退、血管最稳！坐回电脑直接验收 AI 成果并集中攻克核心难题（保持 35m 拉伸）",
             "☁️ 午后降压低谷：午餐随餐服 Q10+牛磺酸多维，建议开启 20 分钟黄金午休，14:15 前醒来护夜睡",
-            "🌿 下午稳态窗：午休回血完毕，适合推进常规开发与联调，16:30 起准备温和降档",
-            "🌇 傍晚血压小峰：17:30 后不新开焦躁硬坑，宜做测试验收、收尾整理与轻松散步，给血管松油门",
-            f"🌙 夜间降压深谷：{summary['calm_time']} 茶氨酸 ➔ {summary['bath_time']} 泡脚+颂钵 ➔ {summary['wind_down_time']} 甘氨酸镁(1-2粒)+纸书 ➔ {summary['target_bedtime']} 脱屏整觉",
+            "🌿 下午稳态窗：午休回血完毕，适合推进常规联调与验证，准备迎接傍晚降压松解",
+            f"💓 傍晚血压小峰：{bp_relief_str} 起身做 3 分钟靠墙浅蹲/迷走握拳血管减压操，17:30 后不新开烧脑硬坑",
+            f"🤖 晚间错峰备单：{ai_prep_str} 花 10m 与 AI 拟好明早 06:00 派单 ➔ {summary['calm_time']} 茶氨酸 ➔ {summary['bath_time']} 泡脚 ➔ {summary['wind_down_time']} 镁+纸书 ➔ {summary['target_bedtime']} 整觉",
         ]
 
         row = tk.Frame(strip, bg="#0e1e29")
@@ -402,8 +419,10 @@ class Week1Dashboard:
             bg="#0e1e29",
         ).pack(anchor="w", pady=(6, 0))
 
+        has_next_ai = bool(str(summary.get("today_ai_plan", "") or "").strip())
+        ai_badge = "🤖 明早06:00派单：✓已备妥" if has_next_ai else f"🤖 明早06:00派单：待 {ai_prep_str} 拟定"
         sub_txt = (
-            f"💊 补给链：午间随餐 Q10+牛磺酸多维  |  "
+            f"{ai_badge}  |  💊 午间随餐 Q10+牛磺酸多维  |  "
             f"{summary['calm_time']} 茶氨酸 ➔ "
             f"{summary['bath_time']} 泡脚+颂钵 ➔ "
             f"{summary['wind_down_time']} 甘氨酸镁(1-2粒)+纸书 ➔ {summary['target_bedtime']} 整觉"
@@ -840,66 +859,95 @@ class Week1Dashboard:
 
         tk.Button(
             footer,
-            text="🧘 立即开始语音拉伸",
+            text="🧘 语音拉伸",
             command=self._start_stretch_from_board,
             font=F.BTN_SUB,
             fg="#041c13",
             bg=C.ACCENT_BRIGHT,
             relief="flat",
-            padx=16,
+            padx=14,
             pady=8,
             cursor="hand2",
-        ).pack(side=tk.LEFT, padx=(0, 10))
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        if self.on_trigger_bp_relief is not None:
+            tk.Button(
+                footer,
+                text="💓 3分钟血管减压操",
+                command=self._start_bp_relief_from_board,
+                font=F.BTN_SUB,
+                fg="#041c13",
+                bg=C.CYAN,
+                relief="flat",
+                padx=14,
+                pady=8,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 8))
+
+        if self.on_open_ai_planner is not None:
+            has_plan = bool(str(summary.get("today_ai_plan", "") or "").strip())
+            tk.Button(
+                footer,
+                text="🤖 AI派单舱(✓已备)" if has_plan else "🤖 明日06:00 AI派单舱",
+                command=self._open_ai_planner_from_board,
+                font=F.BTN_SUB,
+                fg="#1f1202" if has_plan else C.AMBER,
+                bg=C.AMBER if has_plan else C.BG_CARD,
+                relief="flat",
+                padx=14,
+                pady=8,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 8))
 
         if self.on_trigger_nap is not None:
             tk.Button(
                 footer,
-                text=f"😴 黄金午休 ({summary.get('nap_duration_minutes', 20)}m)",
+                text=f"😴 午休({summary.get('nap_duration_minutes', 20)}m)",
                 command=self._start_nap_from_board,
                 font=F.BTN_SUB,
                 fg="#080c17",
                 bg=NP.INDIGO_SOFT,
                 relief="flat",
-                padx=14,
+                padx=12,
                 pady=8,
                 cursor="hand2",
-            ).pack(side=tk.LEFT, padx=(0, 10))
+            ).pack(side=tk.LEFT, padx=(0, 8))
 
         tk.Button(
             footer,
-            text=f"🌙 预览 {summary['target_bedtime']} 锁屏窗",
+            text=f"🌙 预览{summary['target_bedtime']}锁屏",
             command=self._preview_bedtime_from_board,
             font=F.BTN_SUB,
             fg=C.AMBER,
             bg=C.BG_CARD,
             relief="flat",
-            padx=14,
+            padx=12,
             pady=8,
             cursor="hand2",
-        ).pack(side=tk.LEFT, padx=(0, 10))
+        ).pack(side=tk.LEFT, padx=(0, 8))
 
         tk.Button(
             footer,
-            text="🎧 试听入眠引导语",
+            text="🎧 试听入眠语",
             command=lambda: self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2),
             font=F.BTN_SUB,
             fg=C.FG_MAIN,
             bg=C.BG_CARD,
             relief="flat",
-            padx=14,
+            padx=12,
             pady=8,
             cursor="hand2",
         ).pack(side=tk.LEFT)
 
         tk.Button(
             footer,
-            text="🔄 刷新数据",
+            text="🔄 刷新",
             command=self._render_content,
             font=F.SMALL,
             fg=C.FG_SUB,
             bg=C.BG_ROOT,
             relief="flat",
-            padx=12,
+            padx=10,
             pady=8,
             cursor="hand2",
         ).pack(side=tk.RIGHT)
@@ -907,6 +955,15 @@ class Week1Dashboard:
     def _start_stretch_from_board(self) -> None:
         self._on_close()
         self.on_trigger_stretch()
+
+    def _start_bp_relief_from_board(self) -> None:
+        self._on_close()
+        if self.on_trigger_bp_relief is not None:
+            self.on_trigger_bp_relief()
+
+    def _open_ai_planner_from_board(self) -> None:
+        if self.on_open_ai_planner is not None:
+            self.on_open_ai_planner()
 
     def _start_nap_from_board(self) -> None:
         self._on_close()

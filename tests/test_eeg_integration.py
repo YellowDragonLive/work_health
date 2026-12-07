@@ -6,14 +6,12 @@
 import json
 import os
 import socket
-import struct
 import threading
 import time
 from datetime import date, datetime
 
 from core.eeg_bridge import (
     EegSentinelListener,
-    _send_ws_text_once,
     get_recent_eeg_retrospective,
     notify_eeg_sentinel,
     query_eeg_sentinel_status,
@@ -32,10 +30,9 @@ def _make_repo(tmp_path) -> HabitRepository:
         journal_path=os.path.join(tmp_path, "journal_data.json"),
         life_game_path=os.path.join(tmp_path, "life_game.json"),
     )
-    # 隔离测试端口与临时 sdk_root，确保单测绝不向运行中的生产端口 9198/9090 发包
+    # 隔离测试端口与临时 sdk_root，确保单测绝不向运行中的生产端口 9198 发包
     cfg = repo.load_config()
     cfg["eeg"]["ctrl_port"] = 1
-    cfg["eeg"]["ws_port"] = 1
     cfg["eeg"]["sdk_root"] = str(tmp_path)
     repo.save_config(cfg)
     return repo
@@ -345,58 +342,8 @@ def test_strain_amber_only_waits_25s_pause_not_900s_flow_defer(tmp_path):
         listener.close()
 
 
-def test_ws_text_once_graceful_close_and_malformed_udp_safety():
-    """回归测试（阻断项 3 + 畸形 UDP 容错）：验证 RFC 6455 掩码文本帧 + Close 帧优雅握手。"""
-    received = []
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
-    ws_port = srv.getsockname()[1]
-
-    def _mock_ws_server() -> None:
-        conn, _ = srv.accept()
-        try:
-            conn.settimeout(2.0)
-            req = conn.recv(2048)
-            assert b"Upgrade: websocket" in req
-            conn.sendall(
-                b"HTTP/1.1 101 Switching Protocols\r\n"
-                b"Upgrade: websocket\r\n"
-                b"Connection: Upgrade\r\n\r\n"
-            )
-            raw = b""
-            while True:
-                chunk = conn.recv(1024)
-                if not chunk:
-                    break
-                raw += chunk
-            received.append(raw)
-        finally:
-            conn.close()
-            srv.close()
-
-    t = threading.Thread(target=_mock_ws_server, daemon=True)
-    t.start()
-
-    ok = _send_ws_text_once("0.0.0.0", ws_port, json.dumps({"cmd": "jitai_ack_break"}))
-    t.join(timeout=2.0)
-    assert ok is True
-    assert len(received) == 1
-
-    # 解析首帧（Text 0x81）与尾帧（Close 0x88）
-    buf = received[0]
-    assert buf[0] == 0x81
-    plen = buf[1] & 0x7F
-    mask = buf[2:6]
-    decoded = bytes(b ^ mask[i % 4] for i, b in enumerate(buf[6 : 6 + plen]))
-    assert json.loads(decoded.decode("utf-8")) == {"cmd": "jitai_ack_break"}
-    rest = buf[6 + plen :]
-    assert len(rest) >= 8 and rest[0] == 0x88
-    cmask = rest[2:6]
-    close_code = struct.unpack("!H", bytes(b ^ cmask[i % 4] for i, b in enumerate(rest[6:8])))[0]
-    assert close_code == 1000
-
-    # 验证畸形 strain/bucket_pct 字段不会导致 get_live_status 抛错
+def test_malformed_udp_safety():
+    """回归测试：验证畸形 strain/bucket_pct 字段不会导致 get_live_status 抛错。"""
     listener = EegSentinelListener(host="127.0.0.1", port=0, stale_timeout_sec=5.0, enabled=True)
     try:
         uport = _bound_port(listener)

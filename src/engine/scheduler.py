@@ -1,12 +1,14 @@
-"""双轨生理节律调度引擎：四阶驯象睡眠守护机 + 久坐语音拉伸状态机。
+"""双轨生理节律调度引擎：AI 错峰异步协同 × 四阶驯象睡眠守护机 × 久坐与血管减压状态机。
 
-全新校准生理时间轴：
-- 20:30 (SLEEP_CALM)      : 服用 1 粒茶氨酸，启动「新奇盲盒宵禁」，提前抚平大象躁动。
-- 21:30 (SLEEP_WIND_DOWN) : 服用甘氨酸镁 + 低量褪黑素，收尾工作，手机移出卧室。
-- 22:00 (SLEEP_BEDTIME)   : 精准迎合天然困意洪峰，寄存「明早头等舱任务」后一键锁屏去冥想。
-- 22:30~03:00 (curfew)    : 深夜宵禁劝睡，防止硬顶困意触发皮质醇二次清醒。
-- 03:00~06:00 (dawn_guard): 黎明防早醒电子禁区，拦截凌晨 4~5 点悸动摸屏，引导回床内观冥想续上 REM。
-- 06:00 后 (MORNING_CHECKIN): 黎明解禁，校准昨夜真实睡眠并兑现昨晚寄存的大象头等舱任务。
+全天护血管与 AI 协同生理时间轴：
+- 06:00 后 (MORNING_CHECKIN): 黎明解禁，校准昨夜脱屏上床时间 + 一键复制昨晚拟好的 AI 派单指令（去晨峰散步，09:30 回来验收）。
+- 11:15 & 16:45 (BP_RELIEF) : 上午攻坚中段与傍晚血压小高峰双时段主动提醒 3 分钟循证血管减压操（常规 35m 轮转亦含 50% 减压操）。
+- 12:45~13:55 (NAP_PROMPT)  : 午后黄金 20 分钟 Power Nap 柔和邀请 + 午间随餐 Q10/牛磺酸提醒。
+- 19:30 (SLEEP_AI_PREP)     : 脱屏前 1 小时与 AI 拟好明早 06:00 无人值守任务清单存入派单舱，消灭算力空置焦虑。
+- 20:30 (SLEEP_CALM)        : 服用 1 粒茶氨酸，启动「新奇盲盒宵禁」，备好明早装备。
+- 21:00 (SLEEP_BATH)        : 温水洗浴/泡脚 + 自动开启低音量 Delta 颂钵声学锚点。
+- 21:30 (SLEEP_WIND_DOWN)   : 服用甘氨酸镁 1~2 粒，手机移出卧室，暖灯翻纸质书。
+- 22:00 (SLEEP_BEDTIME)     : 迎合天然困意洪峰一键锁屏去冥想；22:30~03:00 宵禁劝睡；03:00~06:00 黎明防早醒禁区。
 """
 
 import logging
@@ -23,7 +25,12 @@ from core.eeg_bridge import (
 )
 from core.runtime import get_idle_seconds, is_workstation_locked
 from core.store import HabitRepository, get_logical_date_str, parse_hhmm
-from core.stretches import COOLING_FIREFIGHT_ROUTINE, get_routine_by_index
+from core.stretches import (
+    BP_RELIEF_ROUTINE_IDS,
+    COOLING_FIREFIGHT_ROUTINE,
+    get_bp_relief_routine,
+    get_routine_by_index,
+)
 
 
 def is_time_in_window(current: dt_time, start: dt_time, end: dt_time) -> bool:
@@ -61,6 +68,8 @@ class HealthScheduler:
         self.active_modal: Optional[str] = None  # None | "STRETCH" | "NAP" | "BEDTIME" | "MORNING"
         self._modal_epoch: int = 0
         self._active_is_firefight: bool = False
+        self._active_is_bp_relief: bool = False
+        self._pending_bp_relief_resume: bool = False
 
         self.cfg = self.repo.load_config()
         self._apply_config_durations()
@@ -95,6 +104,12 @@ class HealthScheduler:
         today_str = get_logical_date_str(self.clock_fn(), self.cfg["sleep"]["curfew_end"])
         today_rec = self.repo.get_day_record(today_str, self.cfg)
         self._routine_cursor: int = int(today_rec["stretch"].get("completed_count", 0))
+        sessions_done = today_rec["stretch"].get("sessions", [])
+        self._bp_relief_cursor: int = sum(
+            1
+            for s in (sessions_done if isinstance(sessions_done, list) else [])
+            if isinstance(s, dict) and s.get("routine_id") in BP_RELIEF_ROUTINE_IDS
+        )
 
     def _apply_config_durations(self) -> None:
         if self.test_mode:
@@ -201,6 +216,8 @@ class HealthScheduler:
             if epoch is not None and self._modal_epoch != epoch:
                 return
             self._active_is_firefight = False
+            self._active_is_bp_relief = False
+            self._pending_bp_relief_resume = False
             self._clear_away_tracking_locked()
             self.active_modal = None
             logging.warning("已异常回收模态锁: expected=%s", expected_modal)
@@ -217,6 +234,7 @@ class HealthScheduler:
         self._flow_deferred_sec = 0.0
         self._pause_wait_sec = 0.0
         self._pre_alert_sent_for_cycle = False
+        self._pending_bp_relief_resume = False
         self._away_reset_logged = True
         if need_log:
             logging.info(
@@ -320,6 +338,7 @@ class HealthScheduler:
 
             sleep_cfg = self.cfg["sleep"]
             cur_time = now.time()
+            ai_prep_t = parse_hhmm(sleep_cfg.get("ai_prep_time", "19:30"), dt_time(19, 30))
             calm_t = parse_hhmm(sleep_cfg.get("calm_time", "20:30"), dt_time(20, 30))
             bath_t = parse_hhmm(sleep_cfg.get("bath_time", "21:00"), dt_time(21, 0))
             wind_down_t = parse_hhmm(sleep_cfg.get("wind_down_time", "21:30"), dt_time(21, 30))
@@ -382,6 +401,7 @@ class HealthScheduler:
             in_wind_down = is_time_in_window(cur_time, wind_down_t, scan_t)
             in_bath = is_time_in_window(cur_time, bath_t, wind_down_t)
             in_calm = is_time_in_window(cur_time, calm_t, bath_t)
+            in_ai_prep = is_time_in_window(cur_time, ai_prep_t, calm_t)
 
             if in_dawn_guard or in_night_curfew or in_bedtime:
                 if self._sleep_suppress_until is None or now >= self._sleep_suppress_until:
@@ -456,6 +476,18 @@ class HealthScheduler:
                         },
                     )
 
+            elif in_ai_prep:
+                if not day_rec["sleep"].get("ai_prep_notified", False):
+                    self.repo.mark_ai_prep_notified(logical_date)
+                    self.ui_dispatcher(
+                        "SLEEP_AI_PREP",
+                        {
+                            "ai_prep_time": sleep_cfg.get("ai_prep_time", "19:30"),
+                            "calm_time": sleep_cfg.get("calm_time", "20:30"),
+                            "existing_plan": str(day_rec["sleep"].get("elephant_note", "") or ""),
+                        },
+                    )
+
             # 4. 日间脑电哨兵热反应联动 + 久坐语音拉伸倒计时
             eeg_status = self.eeg_listener.get_live_status()
 
@@ -484,6 +516,8 @@ class HealthScheduler:
                 self._flow_deferred_sec = 0.0
                 self._pause_wait_sec = 0.0
                 self._active_is_firefight = True
+                self._active_is_bp_relief = False
+                self._pending_bp_relief_resume = False
                 epoch = self._enter_modal_locked("STRETCH")
                 emergency_max = 3
                 emergency_used = int(day_rec["stretch"].get("emergency_resets_used", 0))
@@ -509,6 +543,52 @@ class HealthScheduler:
             if not wearing_active:
                 self._flow_deferred_sec = 0.0
                 self._pause_wait_sec = 0.0
+
+            # 4.5 上午攻坚中段（11:15~12:10）与傍晚血压小高峰（16:45~17:50）双时段循证血管减压操柔和提醒
+            bp_morning_str = str(self.cfg["stretch"].get("bp_morning_time", "11:15"))
+            bp_morning_t = parse_hhmm(bp_morning_str, dt_time(11, 15))
+            bp_morning_end_dt = datetime.combine(now.date(), bp_morning_t) + timedelta(minutes=55)
+            bp_morning_end_t = (
+                dt_time(23, 59)
+                if bp_morning_end_dt.date() != now.date()
+                else bp_morning_end_dt.time()
+            )
+
+            bp_relief_str = str(self.cfg["stretch"].get("bp_relief_time", "16:45"))
+            bp_relief_t = parse_hhmm(bp_relief_str, dt_time(16, 45))
+            bp_window_end_dt = datetime.combine(now.date(), bp_relief_t) + timedelta(minutes=65)
+            bp_window_end_t = (
+                dt_time(23, 59)
+                if bp_window_end_dt.date() != now.date()
+                else bp_window_end_dt.time()
+            )
+            if self.work_remaining_sec > 60.0:
+                if (
+                    is_time_in_window(cur_time, bp_morning_t, bp_morning_end_t)
+                    and not day_rec["stretch"].get("bp_morning_notified", False)
+                ):
+                    self.repo.mark_bp_morning_notified(logical_date)
+                    next_bp_routine = get_bp_relief_routine(self._bp_relief_cursor)
+                    self.ui_dispatcher(
+                        "BP_RELIEF_PROMPT",
+                        {
+                            "bp_relief_time": bp_morning_str,
+                            "routine_title": next_bp_routine.get("title", "血管减压操"),
+                        },
+                    )
+                elif (
+                    is_time_in_window(cur_time, bp_relief_t, bp_window_end_t)
+                    and not day_rec["stretch"].get("bp_relief_notified", False)
+                ):
+                    self.repo.mark_bp_relief_notified(logical_date)
+                    next_bp_routine = get_bp_relief_routine(self._bp_relief_cursor)
+                    self.ui_dispatcher(
+                        "BP_RELIEF_PROMPT",
+                        {
+                            "bp_relief_time": bp_relief_str,
+                            "routine_title": next_bp_routine.get("title", "血管减压操"),
+                        },
+                    )
 
             prev_rem = self.work_remaining_sec
             self.work_remaining_sec -= elapsed_sec
@@ -567,7 +647,12 @@ class HealthScheduler:
                 self._flow_deferred_sec = 0.0
                 self._pause_wait_sec = 0.0
                 self._active_is_firefight = False
-                self._trigger_stretch_locked(day_rec)
+                if self._pending_bp_relief_resume:
+                    self._pending_bp_relief_resume = False
+                    self._trigger_bp_relief_locked(day_rec)
+                else:
+                    self._active_is_bp_relief = False
+                    self._trigger_stretch_locked(day_rec)
 
     def _get_eeg_retro_payload(self, minutes: float = 15.0) -> Dict[str, Any]:
         eeg_cfg = self.cfg.get("eeg", {})
@@ -611,7 +696,68 @@ class HealthScheduler:
             now = self.clock_fn()
             logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
             day_rec = self.repo.get_day_record(logical_date, self.cfg)
+            self._active_is_firefight = False
+            self._active_is_bp_relief = False
+            self._pending_bp_relief_resume = False
             self._trigger_stretch_locked(day_rec)
+
+    def _mark_bp_slot_for_time_locked(self, now: datetime, logical_date: str) -> None:
+        """仅当处于配置的上午/傍晚减压提醒窗口邻域（提前 25 分钟至窗口结束）时标记对应时段已执行，
+        避免下午 14:10 常规轮转做了一套减压操就提前吞掉 16:45 傍晚血压小高峰的专享加餐提醒。
+        """
+        cur_t = now.time()
+        bp_morning_t = parse_hhmm(str(self.cfg["stretch"].get("bp_morning_time", "11:15")), dt_time(11, 15))
+        m_start_dt = datetime.combine(now.date(), bp_morning_t) - timedelta(minutes=25)
+        m_end_dt = datetime.combine(now.date(), bp_morning_t) + timedelta(minutes=55)
+        m_start_t = dt_time(0, 0) if m_start_dt.date() != now.date() else m_start_dt.time()
+        m_end_t = dt_time(23, 59) if m_end_dt.date() != now.date() else m_end_dt.time()
+        if is_time_in_window(cur_t, m_start_t, m_end_t):
+            self.repo.mark_bp_morning_notified(logical_date)
+            return
+
+        bp_relief_t = parse_hhmm(str(self.cfg["stretch"].get("bp_relief_time", "16:45")), dt_time(16, 45))
+        e_start_dt = datetime.combine(now.date(), bp_relief_t) - timedelta(minutes=25)
+        e_end_dt = datetime.combine(now.date(), bp_relief_t) + timedelta(minutes=65)
+        e_start_t = dt_time(0, 0) if e_start_dt.date() != now.date() else e_start_dt.time()
+        e_end_t = dt_time(23, 59) if e_end_dt.date() != now.date() else e_end_dt.time()
+        if is_time_in_window(cur_t, e_start_t, e_end_t):
+            self.repo.mark_bp_relief_notified(logical_date)
+
+    def _trigger_bp_relief_locked(self, day_rec: Dict[str, Any]) -> None:
+        routine = get_bp_relief_routine(self._bp_relief_cursor)
+        self._active_is_firefight = False
+        self._active_is_bp_relief = True
+        self._pending_bp_relief_resume = False
+        self._pre_alert_sent_for_cycle = False
+        epoch = self._enter_modal_locked("STRETCH")
+        emergency_max = 3
+        emergency_used = int(day_rec["stretch"].get("emergency_resets_used", 0))
+        self.ui_dispatcher(
+            "STRETCH_SESSION",
+            {
+                "modal_epoch": epoch,
+                "routine": routine,
+                "duration_sec": self.stretch_duration_sec,
+                "stretch_done": int(day_rec["stretch"].get("completed_count", 0)),
+                "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
+                "target_bedtime": self.cfg["sleep"]["target_bedtime"],
+                "eeg_retro_15m": self._get_eeg_retro_payload(15.0),
+                "quick_snooze_seconds": int(self.stretch_quick_snooze_sec),
+                "emergency_resets_left": max(0, emergency_max - emergency_used),
+                "emergency_resets_max": emergency_max,
+            },
+        )
+
+    def trigger_bp_relief_now(self) -> None:
+        """立即开启 3 分钟专享循证血管减压操（4 套医学降压流轮换）。"""
+        with self._lock:
+            if self.active_modal is not None:
+                return
+            now = self.clock_fn()
+            logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
+            day_rec = self.repo.get_day_record(logical_date, self.cfg)
+            self._mark_bp_slot_for_time_locked(now, logical_date)
+            self._trigger_bp_relief_locked(day_rec)
 
     def trigger_nap_now(self, duration_minutes: Optional[int] = None) -> None:
         """进入黄金午休 20 分钟陪伴模式（期间完全静默久坐提醒与常规脑电打断）。"""
@@ -664,6 +810,8 @@ class HealthScheduler:
                 self._pause_wait_sec = 0.0
                 self._pre_alert_sent_for_cycle = False
                 self._active_is_firefight = False
+                self._active_is_bp_relief = False
+                self._pending_bp_relief_resume = False
                 self._clear_away_tracking_locked()
                 # 午休完成后满血重置下午久坐计时，绝不刚醒就被拉伸轰炸
                 self.work_remaining_sec = float(self.work_total_sec)
@@ -699,9 +847,15 @@ class HealthScheduler:
             try:
                 now = self.clock_fn()
                 is_firefight = (routine_id == COOLING_FIREFIGHT_ROUTINE["id"]) or self._active_is_firefight
+                was_dedicated_bp = self._active_is_bp_relief
                 self.repo.record_stretch(completed=completed, routine_id=routine_id, now=now)
-                if completed and not is_firefight:
-                    self._routine_cursor += 1
+                if completed:
+                    if routine_id in BP_RELIEF_ROUTINE_IDS:
+                        logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
+                        self._mark_bp_slot_for_time_locked(now, logical_date)
+                        self._bp_relief_cursor += 1
+                    if not is_firefight and not was_dedicated_bp:
+                        self._routine_cursor += 1
                 if is_firefight:
                     # 无论手动完成还是倒计时自然结束，一律从结束时刻重设 60s 冷却锁，防止异步销假期间秒级重弹
                     self._eeg_firefight_cooldown_until = self.mono_fn() + 60.0
@@ -709,7 +863,6 @@ class HealthScheduler:
                         eeg_cfg = self.cfg.get("eeg", {})
                         send_jitai_ack_break_async(
                             host=str(eeg_cfg.get("udp_host", "127.0.0.1")),
-                            port=int(eeg_cfg.get("ws_port", 9090)),
                             ctrl_port=int(eeg_cfg.get("ctrl_port", 9198)),
                         )
             except Exception:
@@ -719,6 +872,8 @@ class HealthScheduler:
                 self._pause_wait_sec = 0.0
                 self._pre_alert_sent_for_cycle = False
                 self._active_is_firefight = False
+                self._active_is_bp_relief = False
+                self._pending_bp_relief_resume = False
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.work_total_sec)
                 self.active_modal = None
@@ -751,6 +906,8 @@ class HealthScheduler:
                 self._pause_wait_sec = 0.0
                 self._pre_alert_sent_for_cycle = False
                 self._active_is_firefight = False
+                self._active_is_bp_relief = False
+                self._pending_bp_relief_resume = False
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.stretch_snooze_sec)
                 # 若恰巧在 200ms 队列竞态窗口已入队 STRETCH_SESSION，递增 epoch 并清锁使滞后入队自动作废
@@ -783,9 +940,12 @@ class HealthScheduler:
             finally:
                 self._flow_deferred_sec = 0.0
                 self._pause_wait_sec = 0.0
-                # 60 秒短暂操作期内不再重复弹出 30 秒预告胶囊，到点干脆恢复拉伸
+                # 60 秒短暂操作期内不再重复弹出 30 秒预告胶囊，到点干脆恢复原拉伸/专享减压操
                 self._pre_alert_sent_for_cycle = True
+                if self._active_is_bp_relief:
+                    self._pending_bp_relief_resume = True
                 self._active_is_firefight = False
+                self._active_is_bp_relief = False
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.stretch_quick_snooze_sec)
                 self.active_modal = None
@@ -818,6 +978,8 @@ class HealthScheduler:
                 self._pause_wait_sec = 0.0
                 self._pre_alert_sent_for_cycle = False
                 self._active_is_firefight = False
+                self._active_is_bp_relief = False
+                self._pending_bp_relief_resume = False
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.work_total_sec)
                 self.active_modal = None
@@ -827,42 +989,50 @@ class HealthScheduler:
                     left,
                 )
 
-    def on_bedtime_confirm_sleep(self, elephant_note: str = "") -> bool:
+    def on_bedtime_confirm_sleep(self, elephant_note: Optional[str] = None) -> bool:
         """用户寄存明早大象任务并点击『晚安，立即锁屏去冥想』。返回是否调用系统锁屏。"""
         with self._lock:
-            now = self.clock_fn()
-            self.repo.record_bedtime_lock(elephant_note=elephant_note, now=now)
-            self._sleep_suppress_until = now + timedelta(minutes=3)
-            self._clear_away_tracking_locked()
-            self.active_modal = None
-            return bool(self.cfg["sleep"].get("auto_lock_screen", True))
+            try:
+                now = self.clock_fn()
+                self.repo.record_bedtime_lock(elephant_note=elephant_note, now=now)
+                self._sleep_suppress_until = now + timedelta(minutes=3)
+                return bool(self.cfg["sleep"].get("auto_lock_screen", True))
+            finally:
+                self._clear_away_tracking_locked()
+                self.active_modal = None
 
     def on_bedtime_snooze(self) -> None:
         with self._lock:
-            now = self.clock_fn()
-            logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
-            self.repo.mark_bedtime_snooze_used(logical_date)
-            mins = int(self.cfg["sleep"].get("snooze_minutes", 15))
-            self._sleep_suppress_until = now + timedelta(minutes=mins)
-            self._clear_away_tracking_locked()
-            self.active_modal = None
-            logging.info("已启用睡前紧急收尾延时 %d 分钟", mins)
+            try:
+                now = self.clock_fn()
+                logical_date = get_logical_date_str(now, self.cfg["sleep"]["curfew_end"])
+                self.repo.mark_bedtime_snooze_used(logical_date)
+                mins = int(self.cfg["sleep"].get("snooze_minutes", 15))
+                self._sleep_suppress_until = now + timedelta(minutes=mins)
+                logging.info("已启用睡前紧急收尾延时 %d 分钟", mins)
+            finally:
+                self._clear_away_tracking_locked()
+                self.active_modal = None
 
     def on_bedtime_dismissed_in_curfew(self) -> None:
         with self._lock:
-            now = self.clock_fn()
-            interval = int(self.cfg["sleep"].get("curfew_interval_minutes", 10))
-            if self.test_mode:
-                interval = 1
-            self._sleep_suppress_until = now + timedelta(minutes=interval)
-            self._clear_away_tracking_locked()
-            self.active_modal = None
-            logging.info("宵禁/防早醒劝睡暂时关闭，%d 分钟后将再次提醒", interval)
+            try:
+                now = self.clock_fn()
+                interval = int(self.cfg["sleep"].get("curfew_interval_minutes", 10))
+                if self.test_mode:
+                    interval = 1
+                self._sleep_suppress_until = now + timedelta(minutes=interval)
+                logging.info("宵禁/防早醒劝睡暂时关闭，%d 分钟后将再次提醒", interval)
+            finally:
+                self._clear_away_tracking_locked()
+                self.active_modal = None
 
     def on_morning_checkin_done(self, sleep_date: str, tier: Optional[str]) -> None:
         with self._lock:
-            if tier in ("on_time", "slightly_late", "late"):
-                self.repo.record_morning_sleep_checkin(sleep_date, tier)
-                logging.info("昨夜(%s)真实睡眠确认完成: %s", sleep_date, tier)
-            self._clear_away_tracking_locked()
-            self.active_modal = None
+            try:
+                if tier in ("on_time", "slightly_late", "late"):
+                    self.repo.record_morning_sleep_checkin(sleep_date, tier)
+                    logging.info("昨夜(%s)真实睡眠确认完成: %s", sleep_date, tier)
+            finally:
+                self._clear_away_tracking_locked()
+                self.active_modal = None

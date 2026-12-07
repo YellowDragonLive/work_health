@@ -98,9 +98,10 @@ def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -
     return {
         "sleep": {
             "target_bedtime": target_bedtime,
+            "ai_prep_notified": False,     # 19:30 与 AI 拟定明早 06:00 无人值守任务单提醒标记
             "calm_notified": False,        # 20:30 茶氨酸+备爬山包提醒标记
             "bath_notified": False,        # 21:00 脱屏去泡脚/洗澡松解提醒标记
-            "wind_down_notified": False,   # 21:30 甘氨酸镁/褪黑素+翻纸质书提醒标记
+            "wind_down_notified": False,   # 21:30 甘氨酸镁+翻纸质书提醒标记
             "scan_notified": False,        # 21:50 关灯沉重感扫描引导语提醒标记
             "snooze_used": False,
             "elephant_note": "",           # 睡前寄存的「明早头等舱任务」（哄大象安心睡觉）
@@ -115,6 +116,8 @@ def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -
             "completed_count": 0,
             "rest_only_count": 0,
             "emergency_resets_used": 0,
+            "bp_morning_notified": False,  # 11:15 上午血管减压操加餐提醒标记
+            "bp_relief_notified": False,   # 16:45 傍晚血压小高峰血管减压操提醒标记
             "sessions": [],                # [{"time": "HH:MM:SS", "routine_id": "..."}]
         },
         "nap": {
@@ -207,6 +210,44 @@ class HabitRepository:
             logical_date,
             lambda r: r["sleep"].__setitem__("calm_notified", True),
         )
+
+    def mark_ai_prep_notified(self, logical_date: str) -> None:
+        self.update_day_record(
+            logical_date,
+            lambda r: r["sleep"].__setitem__("ai_prep_notified", True),
+        )
+
+    def mark_bp_morning_notified(self, logical_date: str) -> None:
+        self.update_day_record(
+            logical_date,
+            lambda r: r["stretch"].__setitem__("bp_morning_notified", True),
+        )
+
+    def mark_bp_relief_notified(self, logical_date: str) -> None:
+        self.update_day_record(
+            logical_date,
+            lambda r: r["stretch"].__setitem__("bp_relief_notified", True),
+        )
+
+    def save_ai_dispatch_plan(self, plan_text: str, now: Optional[datetime] = None) -> str:
+        """保存今晚与 AI 共同拟定的「明早 06:00 AI 无人值守任务清单」（复用 elephant_note 槽位保持完全兼容）。"""
+        cfg = self.load_config()
+        now = now or datetime.now()
+        logical_date = get_logical_date_str(now, cfg["sleep"]["curfew_end"])
+        cleaned = (plan_text or "").strip()
+        self.update_day_record(
+            logical_date,
+            lambda r: r["sleep"].__setitem__("elephant_note", cleaned),
+            cfg,
+        )
+        return cleaned
+
+    def get_ai_dispatch_plan(self, now: Optional[datetime] = None) -> str:
+        cfg = self.load_config()
+        now = now or datetime.now()
+        logical_date = get_logical_date_str(now, cfg["sleep"]["curfew_end"])
+        rec = self.get_day_record(logical_date, cfg)
+        return str(rec.get("sleep", {}).get("elephant_note", "") or "")
 
     def mark_bath_notified(self, logical_date: str) -> None:
         self.update_day_record(
@@ -301,10 +342,12 @@ class HabitRepository:
 
     def record_bedtime_lock(
         self,
-        elephant_note: str = "",
+        elephant_note: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """记录用户点击晚安锁屏的时间与寄存的明早大象任务，并判定是否在宽限期内准点离屏。"""
+        """记录用户点击晚安锁屏的时间与寄存的明早大象任务，并判定是否在宽限期内准点离屏。
+        elephant_note=None 表示保留当日已有派单不改动；传入字符串（含空串 ""）则按用户输入更新。
+        """
         cfg = self.load_config()
         now = now or datetime.now()
         boundary_str = cfg["sleep"]["curfew_end"]
@@ -318,14 +361,13 @@ class HabitRepository:
         )
         deadline_dt = target_dt + timedelta(minutes=grace_mins)
         is_pc_on_time = now <= deadline_dt
-        clean_note = elephant_note.strip()
 
         def _mutate(rec: Dict[str, Any]) -> None:
             rec["sleep"]["target_bedtime"] = target_str
             rec["sleep"]["pc_lock_time"] = now.strftime("%H:%M:%S")
             rec["sleep"]["pc_on_time"] = is_pc_on_time
-            if clean_note:
-                rec["sleep"]["elephant_note"] = clean_note
+            if elephant_note is not None:
+                rec["sleep"]["elephant_note"] = elephant_note.strip()
             if rec["sleep"].get("morning_checkin_tier") is None:
                 rec["sleep"]["achieved"] = is_pc_on_time
 
@@ -460,6 +502,15 @@ class HabitRepository:
         )
 
         nap_cfg = cfg.get("nap", {})
+        today_rec_raw = days_map.get(today_logical.isoformat(), {})
+        yest_rec_raw = days_map.get((today_logical - timedelta(days=1)).isoformat(), {})
+        today_ai_plan = ""
+        if isinstance(today_rec_raw, dict) and isinstance(today_rec_raw.get("sleep"), dict):
+            today_ai_plan = str(today_rec_raw["sleep"].get("elephant_note", "") or "")
+        yesterday_ai_plan = ""
+        if isinstance(yest_rec_raw, dict) and isinstance(yest_rec_raw.get("sleep"), dict):
+            yesterday_ai_plan = str(yest_rec_raw["sleep"].get("elephant_note", "") or "")
+
         return {
             "current_week": cfg.get("current_week", 1),
             "nap_enabled": bool(nap_cfg.get("enabled", True)),
@@ -467,6 +518,9 @@ class HabitRepository:
             "nap_window_end": nap_cfg.get("window_end", "13:55"),
             "nap_duration_minutes": int(nap_cfg.get("duration_minutes", 20)),
             "work_minutes": int(cfg["stretch"].get("work_minutes", 35)),
+            "bp_morning_time": cfg["stretch"].get("bp_morning_time", "11:15"),
+            "bp_relief_time": cfg["stretch"].get("bp_relief_time", "16:45"),
+            "ai_prep_time": cfg["sleep"].get("ai_prep_time", "19:30"),
             "calm_time": cfg["sleep"].get("calm_time", "20:30"),
             "bath_time": cfg["sleep"].get("bath_time", "21:00"),
             "wind_down_time": cfg["sleep"].get("wind_down_time", "21:30"),
@@ -474,6 +528,8 @@ class HabitRepository:
             "target_bedtime": cfg["sleep"]["target_bedtime"],
             "curfew_end": cfg["sleep"]["curfew_end"],
             "stretch_target": cfg["stretch"]["daily_target"],
+            "today_ai_plan": today_ai_plan,
+            "yesterday_ai_plan": yesterday_ai_plan,
             "sleep_streak": sleep_streak,
             "dual_achieved_days": dual_achieved_days,
             "history": history,

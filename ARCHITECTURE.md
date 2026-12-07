@@ -1,31 +1,34 @@
-# Work Health v3.0 架构设计文档 (ARCHITECTURE.md)
+# Work Health 架构设计文档 (ARCHITECTURE.md)
 
 ## 1. 概述与设计哲学 (Overview)
 
 | 维度 | 详细内容 |
 | :--- | :--- |
-| **项目名称** | Work Health v3.0 (渐进式身心筑基助手) |
-| **核心技术栈** | Python 3.10, Tkinter, System.Speech (离线中文 TTS 管道), Pygame, Pystray, JSON |
-| **运行环境** | 独立 Conda 环境 `work_health`（隔离依赖，避免全局 `user-site` DLL 污染） |
-| **核心工程哲学** | **生理能量先于心理重塑**：按首月 4 周渐进门控（Stage-Gated）架构设计，第 1 周 100% 聚焦 **「四阶驯象睡眠守护（22:00 顺困意锁屏 + 06:00 防早醒禁区）」** 与 **「爬山互补型久坐语音拉伸」**，零问卷打字负担。 |
-| **最后更新** | 2026-12-03 (v3.1 生理节律与药理窗口校准版) |
+| **项目定位** | AI 错峰异步协同 × 循证护血管减压 × 22:00 顺势整觉桌面副驾驶 |
+| **核心技术栈** | Python 3.10, Tkinter, System.Speech + C# `TtsStateBridge` (常驻离线 TTS 与精确帧序闪避), Pygame, Pystray, JSON |
+| **运行环境** | 独立 Conda 环境 `work_health`（隔离 DLL 依赖，零重型第三方包） |
+| **核心工程哲学** | **把烧脑与盯屏交给错峰的 AI，把血管弹性与深睡还给身体**：零日常手填问卷负担，全天跟随血压双峰节律调度工作与恢复。 |
+| **配置 Schema** | `schema_version = 10`（白名单深度合并，自动剥离历史废弃残渣字段） |
 
 ---
 
-## 2. 首月四阶演进框架 (Month-1 Stage-Gated Roadmap)
+## 2. 全天护血管 × AI 错峰协同时间轴
 
-底层通过 `config.json` 中的 `current_week` 阶段开关与 [modules/__init__.py](file:///x:/work_code/work_health/src/modules/__init__.py) 按周渐进解锁，避免好高骛远：
-
-1. **第 1 周 · 生理筑基周 (`current_week = 1`，当前激活)**：
-   - **四阶驯象睡眠守护 (`SleepGuardian`)**：
-     - `20:30` 一阶降速提醒：语音+右上角卡片提醒服用 1 粒 L-茶氨酸（`200mg`），启动“新奇盲盒宵禁”；
-     - `21:30` 二阶授时缓冲：提醒服用甘氨酸镁 + 低量褪黑素，手机移出卧室充电；
-     - `22:00` 三阶困意冲浪锁屏：精准卡点天然困意洪峰，内置 **「🐘 大象欲望停车场」** 输入框寄存明早任务，回车即调用 `LockWorkStation` 锁屏上床冥想；
-     - `22:30 ~ 06:00` 深夜宵禁 & 黎明防早醒电子禁区（`03:00~06:00` 专属拦截凌晨早醒悸动，引导回床做内观冥想守住黄金 REM，次日 `06:00` 后解禁并兑现昨晚寄存的大象头等舱任务）。
-   - **爬山互补语音拉伸 (`StretchCoach`)**：针对每日已有爬山运动的特点，剔除高冲击下肢疲劳动作，精选 **髂腰肌、胸椎斜方肌、小腿比目鱼肌、远眺与手腕** 四套三步松解处方，全程由常驻离线中文 TTS 分步语音领做，闭眼或站到窗边即可跟练。
-2. **第 2 周 · 体征反馈周 (`current_week = 2`，预留插槽)**：晨起 10 秒体重/血压单次快照 + 14 天趋势折线图（无缝读取历史 `health_data.json`）。
-3. **第 3 周 · 专注诚实周 (`current_week = 3`，预留插槽)**：晨间无手机冲刺 + 休息时 1 秒诚实度微投票。
-4. **第 4 周 · 价值唤醒周 (`current_week = 4`，预留插槽)**：在充沛精力之上确立 3 条个人核心长期主义信条与周度轻复盘。
+1. **`06:00 ~ 09:30` 黎明解禁 & 晨峰零动脑派单 (`MORNING_CHECKIN`)**：
+   - `06:00` 跨日界解禁后弹出早安卡片：一键复制昨晚拟好的 AI 无人值守指令喂给 AI 干活，本人出门平路散步避开清晨血压高峰；同时 1 秒点选昨晚「脱屏上床静默时间」（CBT-I 行为考核，不惩罚偶发入睡潜伏期波动）。
+2. **`09:30 ~ 12:45` 黄金稳态验收与攻坚 + `11:15` 减压操加餐 (`BP_RELIEF_PROMPT`)**：
+   - 晨峰退去后验收 AI 成果；每 35 分钟久坐提前 30 秒弹出非抢焦点预告胶囊 (`STRETCH_PRE_ALERT`)，奇偶交替领做筋膜拉伸与循证减压操；`11:15` 主动提醒一轮专享血管减压操。
+3. **`12:45 ~ 13:55` 午后黄金小憩 (`NAP_PROMPT` / `NAP_SESSION`)**：
+   - 提醒午间随餐服 Q10+牛磺酸多维，开启 20 分钟限时 Power Nap / NSDR，完成后满血重置下午久坐计时。
+4. **`16:45 ~ 17:50` 傍晚血压小高峰专享减压 (`BP_RELIEF_PROMPT`)**：
+   - 主动邀请跟练 3 分钟循证降舒张压动作（靠墙浅蹲 / 等长握拳迷走叹息 / 太阳穴松颌共振慢呼吸 / 扩胸微抖排压），17:30 后工作温和降档。
+5. **`19:30 ~ 22:00` AI 备单与四阶脱屏着陆**：
+   - `19:30` (`SLEEP_AI_PREP`)：提醒打开 `AiDispatchPlannerDialog` 与 AI 拟好明早 `06:00` 任务单；
+   - `20:30` (`SLEEP_CALM`)：服茶氨酸、禁拆新盲盒；
+   - `21:00` (`SLEEP_BATH`)：温水泡脚/洗浴 + 自动开启低音量 Delta 颂钵循环（75 分钟自动渐隐）；
+   - `21:30` (`SLEEP_WIND_DOWN`)：服甘氨酸镁 1~2 粒，手机留客厅，暖灯翻纸质书；
+   - `21:50` (`SLEEP_SCAN`)：免检入眠慢语速引导；
+   - `22:00` (`SLEEP_BEDTIME`)：全屏困意冲浪锁屏；`22:30~03:00` 宵禁劝睡；`03:00~06:00` 黎明防早醒电子禁区。
 
 ---
 
@@ -33,47 +36,51 @@
 
 ```mermaid
 flowchart TB
-    subgraph Tray_UI["展示层 (src/ui/ & src/main.py)"]
-        Tray["系统托盘 (WorkHealthApp / Pystray)"]
-        StretchWin["全屏分步语音拉伸窗 (StretchSessionWindow)"]
-        SleepWin["睡前Toast / 21:30熄灯锁屏窗 / 晨起校准卡"]
-        Board["7日双轨热力筑基看板 (Week1Dashboard)"]
+    subgraph UI_Layer["展示层 (src/ui/ & src/main.py)"]
+        Tray["系统托盘与主线程队列 (WorkHealthApp)"]
+        StretchWin["全屏分步语音拉伸/减压窗 (StretchSessionWindow)"]
+        NapWin["30s预告胶囊 / 11:15&16:45减压卡 / 20m午休窗 (nap_window.py)"]
+        SleepWin["19:30 AI派单舱 / 四阶脱屏Toast / 22:00锁屏 / 06:00一键派发卡 (sleep_window.py)"]
+        Board["全天6站节律指挥舱与7日热力看板 (Week1Dashboard)"]
     end
 
-    subgraph Engine_Layer["双轨调度引擎层 (src/engine/)"]
-        Scheduler["HealthScheduler (睡眠优先级抑制 / 爬山离席自动重置)"]
+    subgraph Engine_Layer["核心调度层 (src/engine/)"]
+        Scheduler["HealthScheduler (休眠断层检测 / 抗微抖离席重置 / 模态代数锁 modal_epoch)"]
     end
 
     subgraph Core_Layer["稳态基座层 (src/core/)"]
-        Config["config.py & stretches.py (默认配置 / 四套拉伸处方)"]
-        Store["store.py (RLock + JsonStore 原子落盘 / 04:30 逻辑自然日)"]
-        Runtime["runtime.py (45678单例锁 / OpenInputDesktop锁屏感知 / LockWorkStation)"]
-        Media["media.py (常驻 PowerShell Base64 中文TTS管道 / 低音量提示音)"]
+        Config["config.py & stretches.py (Schema v10 / 8套奇偶交替拉伸与循证减压库)"]
+        Store["store.py (RLock 原子 JSON 落盘 / 06:00 逻辑自然日 / AI 派单持久化)"]
+        Runtime["runtime.py (45678单例接管 / Win32 锁屏与空闲感知 / LockWorkStation)"]
+        Media["media.py (C# TtsStateBridge 精确序号TTS / 广播级 Audio Ducking / BGM洗牌袋)"]
+        EEG["eeg_bridge.py (纯 UDP 9199 实时监听 / UDP 9198 双向控制与 15m 回溯)"]
     end
 
     Tray --> Scheduler
-    Scheduler -->|gui_queue 主线程派发| StretchWin
-    Scheduler -->|gui_queue 主线程派发| SleepWin
-    Tray -->|打开/刷新| Board
+    Scheduler -->|gui_queue| StretchWin
+    Scheduler -->|gui_queue| NapWin
+    Scheduler -->|gui_queue| SleepWin
+    Tray --> Board
     Scheduler --> Store
     Scheduler --> Runtime
+    Scheduler --> EEG
     StretchWin --> Media
+    NapWin --> Media
     SleepWin --> Media
-    SleepWin --> Runtime
 ```
 
 ---
 
-## 4. 关键工程决策与可靠性设计
+## 4. 关键工程可靠性设计
 
-* **常驻低延迟中文 TTS 管道 (`VoiceAnnouncer`)**：
-  启动单个隐藏窗口的常驻 PowerShell `System.Speech` 守护进程，主进程通过 UTF-8 Base64 编码向其 `stdin` 发送 `SPEAK|<b64>` 或 `STOP` 指令。既彻底规避了每次发声冷启动进程的延迟与 Windows GBK/UTF-8 编码乱码，又支持关窗/静音时毫秒级中断播报。
-* **逻辑自然日 (`04:30` 跨日边界)**：
-  `get_logical_date_str()` 将凌晨 `00:00 ~ 04:29` 的宵禁或晚睡锁屏归入前一日夜晚记录，避免跨午夜熬夜被误判为次日清晨提前睡觉。
-* **智能离席满血重置**：
-  当检测到电脑锁屏或键鼠无输入达到 15 分钟（例如外出爬山或用餐），归来后自动重置全新一轮 35 分钟久坐倒计时，杜绝刚回座位立刻弹窗的体验问题。
-* **历史资产 100% 保护**：
-  旧版代码完整归档于 `archive_v2/`；根目录下的 `health_data.json`、`journal_data.json` 原地无损保留。
+* **广播级 Audio Ducking 与并发安全 (`media.py`)**：
+  常驻 PowerShell 进程内嵌 C# `ConcurrentDictionary<Prompt, int>` 追踪精确语音序号 `seq`，配合 `_notify_lock` 串行化回调：语音开口 100ms 将 BGM/颂钵平滑压低至 18%，播毕 480ms 丝滑回升，连续打断或 `stop()` 后立即 `speak()` 绝不误杀看门狗或锁死音量。
+* **系统休眠墙钟断层与抗鼠标微抖 (`scheduler.py`)**：
+  同时比对墙钟与 `time.monotonic()` 识别 Windows S3/Modern Standby 休眠挂起；离席唤醒需连续真实键鼠输入 `>= 6s` 才清零离席累计，观察期仅置 `skip_work_tick=True` 冻结久坐扣减，绝不阻塞夜间锁屏或晨起派单弹窗。
+* **模态代数令牌防竞态 (`modal_epoch`)**：
+  为全屏模态分配单调递增 `modal_epoch` 并提供 `abort_active_modal` 异常回收兜底，彻底杜绝 200ms 队列空窗期推迟操作与全屏弹窗互踩锁死。
+* **看板零闪烁异步 I/O (`week1_board.py`)**：
+  脑电哨兵状态条一次性创建控件骨架，磁盘 JSONL 扫描与 `UDP 9198` 探测下沉至 15s 节流后台线程，主线程每 3s 执行 `<0.5ms` 纯内存原地 `.configure()`。
 
 ---
 
@@ -83,38 +90,26 @@ flowchart TB
 work_health/
 ├── src/
 │   ├── core/
-│   │   ├── config.py          # 全局常量、首月四阶元数据与默认配置合并
-│   │   ├── stretches.py       # 爬山互补型四套分步中文语音拉伸处方
-│   │   ├── store.py           # RLock 原子 JSON 存储与 7 日汇总仓储
-│   │   ├── runtime.py         # 单例端口锁、无黑窗切换、自启动、锁屏检测与调用
-│   │   └── media.py           # 常驻离线中文 TTS 语音引擎与轻柔背景音
+│   │   ├── config.py          # 全局常量、默认配置 (Schema v10) 与引导语音脚本
+│   │   ├── stretches.py       # 8 套奇偶交替分步语音处方（4套筋膜松解 + 4套循证血管减压）
+│   │   ├── store.py           # RLock 原子 JSON 存储、06:00 逻辑自然日与 AI 派单仓储
+│   │   ├── runtime.py         # 45678 单例端口锁、自启动、Win32 锁屏与空闲感知
+│   │   ├── media.py           # C# TtsStateBridge 离线中文 TTS 与 Audio Ducking 混音器
+│   │   └── eeg_bridge.py      # 纯 UDP 9199/9198 脑电哨兵联动与 JSONL 遥测读取
 │   ├── engine/
-│   │   └── scheduler.py       # 21:30 三阶睡眠守护 + 久坐拉伸双轨状态机
+│   │   └── scheduler.py       # 全天生理节律、AI 备单、血管减压与久坐拉伸核心状态机
 │   ├── ui/
-│   │   ├── theme.py           # 日间森系富氧色板 & 夜间零蓝光烛光琥珀色板
-│   │   ├── stretch_window.py  # 全屏三步语音领做拉伸与诚实打卡窗口
-│   │   ├── sleep_window.py    # 21:00 预警条 / 21:30 熄灯锁屏窗 / 晨起确认卡
-│   │   └── week1_board.py     # 首月路线条 + 近 7 日睡眠×拉伸热力看板
-│   ├── modules/               # Week 2 ~ Week 4 渐进解锁插槽注册契约
-│   ├── assets/                # 静态图标与音频媒体资源
-│   └── main.py                # 托盘与主线程 GUI 队列入口
-├── tests/                     # pytest 自动化单元测试套件
-├── archive_v2/                # v2 旧版代码安全归档
-├── habit_data.json            # 每日睡眠与拉伸打卡数据库
-├── config.json                # 系统运行配置 (默认 22:00 困意锁屏 / 06:00 黎明防早醒)
-├── PLAYBOOK.md                # 全天候防崩盘生理应对手册（午休/雨天/失眠/降压急救）
-├── EEG_INTEGRATION_GUIDE.md   # 关联脑电工程 (X:\eeg\eeg_alg_sdk & eeg_sentinel) 联动总契约
-├── EEG_UPDATE_20261204.md     # 2026-12-04 晚脑电独立微胶囊拆分、防误伤与连续遥测升级通告
+│   │   ├── theme.py           # 日间森系富氧色板、午休深靛色板 & 夜间零蓝光琥珀色板
+│   │   ├── stretch_window.py  # 全屏三步语音领做窗（键鼠脱手率自动结算 + 3s长按紧急重置）
+│   │   ├── nap_window.py      # 30s 预告胶囊、11:15/16:45 血管减压邀请卡 & 20m 午休全屏窗
+│   │   ├── sleep_window.py    # 19:30 AI 派单舱、四阶脱屏 Toast、22:00 锁屏窗 & 06:00 晨起派发卡
+│   │   └── week1_board.py     # 全天 6 站节律导航条 + 脑电遥测条 + 7 日诚实记录看板
+│   ├── assets/                # 图标、柔和提示音与晚间 Delta 颂钵音频资源
+│   └── main.py                # 托盘菜单与主线程 Tkinter 事件分发入口
+├── tests/                     # pytest 自动化单元与并发边界测试套件
+├── archive_v2/                # v2 历史旧版代码只读归档
+├── PLAYBOOK.md                # 全天候防崩盘生理应对手册
+├── EEG_INTEGRATION_GUIDE.md   # 外部脑电哨兵 (UDP 9199/9198) 对接总契约
 ├── work_health_start.bat      # 正式后台无窗启动脚本
 └── run_test_mode.bat          # 快速体验与调试启动脚本
 ```
-
----
-
-## 6. 跨工程脑电协同契约 (EEG Neuro-Biofeedback Integration)
-
-本项目可与本地单通道前额脑电系统 **`X:\eeg\eeg_sentinel`**（零浏览器独立桌面微胶囊）及 **`X:\eeg\eeg_alg_sdk`**（冥想台与五合一底座）零耦合协同，完整对接契约详见 [EEG_INTEGRATION_GUIDE.md](EEG_INTEGRATION_GUIDE.md) 及最新变更 [EEG_UPDATE_20261204.md](EEG_UPDATE_20261204.md)：
-
-* **零依赖实时联动（推荐）**：通过 Python 标准库 `socket` 非阻塞监听 `127.0.0.1:9199`（JITAI 办公哨兵 0.5s UDP 状态流），在 `cooling_recovery` 触发 3 分钟热反应灭火/拉伸窗，或在低紧绷 `flow_green` 时柔性顺延机械久坐提醒。
-* **双向控制与实时快照（UDP `9198`）**：日常办公哨兵已独立运行（不再开 `9090`），统一通过 `127.0.0.1:9198` 发送 `snooze`（与「推迟 5 分钟」联动）、`ack_break`（完成拉伸销假）与 `status`（查实时快照与最近 15 分钟脑波摘要）。
-* **连续遥测与离线账本直读**：可直接读取 `X:\eeg\eeg_alg_sdk\sessions\sentinel\telemetry_YYYYMMDD.jsonl`（10 秒级连续脑电与体动行车记录仪）、`jitai_YYYYMMDD.jsonl`（过载拦截日志）与 `sessions\history_index.json`（冥想/NSDR 训练摘要），与 `health_data.json` 舒张压趋势交叉印证。

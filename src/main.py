@@ -29,20 +29,24 @@ from core.store import HabitRepository, repo
 from engine.scheduler import HealthScheduler
 from ui.nap_window import (
     NapSessionWindow,
+    dismiss_active_bp_prompt,
     dismiss_active_pre_alert,
+    show_bp_relief_prompt_toast,
     show_nap_prompt_toast,
     show_stretch_pre_alert_toast,
 )
 from ui.sleep_window import (
     BedtimeFullscreenWindow,
     MorningCheckinDialog,
+    open_ai_dispatch_planner,
+    show_ai_prep_toast,
     show_bath_toast,
     show_calm_toast,
     show_scan_toast,
     show_wind_down_toast,
 )
 from ui.stretch_window import StretchSessionWindow
-from ui.week1_board import open_week1_dashboard
+from ui.week1_board import open_week1_dashboard, refresh_active_dashboard_if_open
 
 
 class WorkHealthApp:
@@ -163,6 +167,14 @@ class WorkHealthApp:
                 lambda _i, _m: self.scheduler.trigger_stretch_now(),
             ),
             pystray.MenuItem(
+                "💓 立即做 3 分钟血管减压操 (4套医学降压流轮换)",
+                lambda _i, _m: self.scheduler.trigger_bp_relief_now(),
+            ),
+            pystray.MenuItem(
+                "🤖 打开明日 06:00 AI 无人值守派单舱",
+                lambda _i, _m: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
+            ),
+            pystray.MenuItem(
                 "😴 开启 20 分钟黄金午休 (Power Nap)",
                 lambda _i, _m: self.scheduler.trigger_nap_now(),
             ),
@@ -234,6 +246,34 @@ class WorkHealthApp:
                 eeg_listener=self.scheduler.eeg_listener,
                 on_trigger_nap=self.scheduler.trigger_nap_now,
                 get_status_snapshot=self.scheduler.get_status_snapshot,
+                on_trigger_bp_relief=self.scheduler.trigger_bp_relief_now,
+                on_open_ai_planner=lambda: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
+            )
+
+        elif event_type == "OPEN_AI_PLANNER":
+            open_ai_dispatch_planner(
+                parent=self.tk_root,
+                repo=self.repo,
+                on_saved=lambda _txt: refresh_active_dashboard_if_open(),
+            )
+
+        elif event_type == "BP_RELIEF_PROMPT":
+            show_bp_relief_prompt_toast(
+                parent=self.tk_root,
+                bp_relief_time=str(payload.get("bp_relief_time", "16:45")),
+                routine_title=str(payload.get("routine_title", "血管减压操")),
+                voice=self.voice,
+                on_start_bp_relief=self.scheduler.trigger_bp_relief_now,
+            )
+
+        elif event_type == "SLEEP_AI_PREP":
+            show_ai_prep_toast(
+                parent=self.tk_root,
+                ai_prep_time=str(payload.get("ai_prep_time", "19:30")),
+                calm_time=str(payload.get("calm_time", "20:30")),
+                existing_plan=str(payload.get("existing_plan", "")),
+                voice=self.voice,
+                on_open_planner=lambda: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
             )
 
         elif event_type == "STRETCH_PRE_ALERT":
@@ -265,6 +305,7 @@ class WorkHealthApp:
                 return
             try:
                 dismiss_active_pre_alert()
+                dismiss_active_bp_prompt()
                 nap_win = NapSessionWindow(
                     parent=self.tk_root,
                     duration_sec=int(payload.get("duration_sec", 1200)),
@@ -430,8 +471,8 @@ class WorkHealthApp:
             if "--autostart" not in sys.argv:
                 try:
                     icon.notify(
-                        "已同步调准：20:30茶氨酸 ➔ 21:30镁/褪黑素 ➔ 22:00困意锁屏 ➔ 06:00防早醒禁区",
-                        "Work Health 生理节律已校准",
+                        "AI错峰协同×护血管节律：11:15/16:45血管减压操 ➔ 19:30拟AI单 ➔ 22:00整觉 ➔ 06:00一键派AI",
+                        "Work Health 生理与协同引擎已就绪",
                     )
                 except Exception:
                     pass

@@ -38,7 +38,6 @@ def _make_isolated_repo(tmp_path) -> HabitRepository:
     )
     cfg = repo.load_config()
     cfg["eeg"]["ctrl_port"] = 1
-    cfg["eeg"]["ws_port"] = 1
     cfg["eeg"]["udp_port"] = 1
     repo.save_config(cfg)
     return repo
@@ -379,7 +378,7 @@ def test_malformed_legacy_nap_null_and_none_schema_version(tmp_path):
     from core.config import deep_merge_config
 
     merged = deep_merge_config({"schema_version": None, "sleep": {"target_bedtime": "22:00"}})
-    assert merged["schema_version"] == 9
+    assert merged["schema_version"] == 10
     assert merged["nap"]["duration_minutes"] == 20
 
     # 验证白名单清洗 v2 历史残渣字段，同时保留合法自定义值
