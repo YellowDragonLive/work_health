@@ -12,6 +12,9 @@
 """
 
 import logging
+import os
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, time as dt_time, timedelta
@@ -23,6 +26,7 @@ from core.eeg_bridge import (
     notify_eeg_sentinel,
     send_jitai_ack_break_async,
 )
+from core.job_store import AgentJobRepository
 from core.runtime import get_idle_seconds, is_workstation_locked
 from core.store import HabitRepository, get_logical_date_str, parse_hhmm
 from core.stretches import (
@@ -53,8 +57,17 @@ class HealthScheduler:
         locked_fn: Callable[[], bool] = is_workstation_locked,
         eeg_listener: Optional[EegSentinelListener] = None,
         mono_fn: Callable[[], float] = time.monotonic,
+        job_repository: Optional[AgentJobRepository] = None,
+        power_launcher: Optional[Callable[[str, int, float], bool]] = None,
     ):
         self.repo = repository
+        if job_repository is not None:
+            self.job_repo = job_repository
+        else:
+            # 自动与 HabitRepository 所在目录保持同源隔离（正式运行为根目录 agent_jobs.json，单测自动隔离在 tmp_path）
+            hab_dir = os.path.dirname(os.path.abspath(repository.habit_store.filepath))
+            self.job_repo = AgentJobRepository(filepath=os.path.join(hab_dir, "agent_jobs.json"))
+        self.power_launcher = power_launcher or self._launch_safe_power_off
         self.ui_dispatcher = ui_dispatcher
         self.test_mode = test_mode
         self.clock_fn = clock_fn
@@ -100,6 +113,10 @@ class HealthScheduler:
         self._nap_snooze_until: Optional[datetime] = None
         self._pre_alert_sent_for_cycle: bool = False
         self._morning_prompted_for_date: Optional[str] = None
+        self._last_job_poll_mono: float = -999.0
+        self._last_review_poll_mono: float = -999.0
+        self._cached_job_counts: Dict[str, int] = {"running": 0, "pending": 0}
+        self._cached_jobs_mtime: float = -1.0
 
         today_str = get_logical_date_str(self.clock_fn(), self.cfg["sleep"]["curfew_end"])
         today_rec = self.repo.get_day_record(today_str, self.cfg)
@@ -148,6 +165,7 @@ class HealthScheduler:
             done_cnt = int(day_rec["stretch"].get("completed_count", 0))
             target_cnt = int(day_rec["stretch"].get("target_count", self.cfg["stretch"]["daily_target"]))
             nap_info = day_rec.get("nap", {})
+            job_counts = self._get_job_counts_cached_locked(now=now)
             return {
                 "manual_paused": self.manual_paused,
                 "active_modal": self.active_modal,
@@ -158,6 +176,8 @@ class HealthScheduler:
                 "emergency_resets_used": int(day_rec["stretch"].get("emergency_resets_used", 0)),
                 "nap_completed": bool(nap_info.get("completed", False)),
                 "nap_duration_minutes": int(nap_info.get("duration_minutes", 0)),
+                "jobs_running": int(job_counts.get("running", 0)),
+                "jobs_pending": int(job_counts.get("pending", 0)),
                 "target_bedtime": sleep_cfg["target_bedtime"],
                 "curfew_end": sleep_cfg["curfew_end"],
                 "current_week": self.cfg.get("current_week", 1),
@@ -254,6 +274,46 @@ class HealthScheduler:
             now = self.clock_fn()
             locked = self.locked_fn()
             idle_sec = self.idle_fn()
+
+            # 0.0 全局守夜人多窗口电源栅栏轮询（锁屏/夜间睡眠期间也必须正常运转！全屏模态期如午休则暂缓）
+            mono_now_poll = self.mono_fn()
+            if (mono_now_poll - self._last_job_poll_mono) >= 5.0 and self.active_modal is None:
+                self._last_job_poll_mono = mono_now_poll
+                if os.path.exists(self.job_repo.filepath):
+                    try:
+                        power_ready = self.job_repo.consume_ready_power_action(now=now)
+                    except Exception:
+                        logging.error("轮询守夜人电源栅栏异常", exc_info=True)
+                        power_ready = None
+                    if power_ready is not None:
+                        mode = str(power_ready["mode"])
+                        jobs_done = power_ready.get("jobs", [])
+                        if locked:
+                            # 锁屏态：90s 缓冲 + idle_guard=85s（确保刚 Win+L 锁屏即交卷也能稳定放行）
+                            logging.info(
+                                "全部守夜人工单已交卷且系统已锁屏，启动统一安全电源收尾: mode=%s, jobs=%d",
+                                mode,
+                                len(jobs_done),
+                            )
+                            self.power_launcher(mode, 90, 85.0)
+                        elif idle_sec >= 90.0:
+                            # 离席无人态：90s 缓冲 + 默认 120s 键鼠保护（90+90=180s >= 120s）
+                            logging.info(
+                                "全部守夜人工单已交卷且无人离席，启动统一安全电源收尾: mode=%s, jobs=%d",
+                                mode,
+                                len(jobs_done),
+                            )
+                            self.power_launcher(mode, 90, 120.0)
+                        else:
+                            # 主人正在电脑前 -> 弹出 60s 可视化倒计时取消条，绝不突袭黑屏
+                            self.ui_dispatcher(
+                                "NIGHTWATCH_POWER_PROMPT",
+                                {
+                                    "mode": mode,
+                                    "countdown_sec": 60,
+                                    "jobs": jobs_done,
+                                },
+                            )
 
             # 0. 系统睡眠/现代待机（Modern Standby / S3）挂起断层检测
             # 电脑休眠期间进程被冻结，唤醒瞬间用户刚摸鼠标会导致 idle_sec≈0 且 locked=False，
@@ -366,6 +426,33 @@ class HealthScheduler:
                     },
                 )
                 return
+
+            # 2.2 09:30 晨峰退去黄金验收窗：按 10s 节流检查，仅当待确认收件箱存在 pending/stale 工单时温柔提醒 1 次
+            review_t = parse_hhmm(sleep_cfg.get("review_reminder_time", "09:30"), dt_time(9, 30))
+            if (
+                not skip_work_tick
+                and is_time_in_window(cur_time, review_t, dt_time(11, 30))
+                and not day_rec["sleep"].get("review_notified", False)
+                and os.path.exists(self.job_repo.filepath)
+                and (self.mono_fn() - self._last_review_poll_mono) >= 10.0
+            ):
+                self._last_review_poll_mono = self.mono_fn()
+                grouped_jobs = self.job_repo.list_jobs(now=now)
+                pending_jobs = grouped_jobs.get("pending", [])
+                if pending_jobs:
+                    self.repo.mark_review_notified(logical_date)
+                    self.ui_dispatcher(
+                        "REVIEW_INBOX_PROMPT",
+                        {
+                            "review_time": sleep_cfg.get("review_reminder_time", "09:30"),
+                            "pending_count": len(pending_jobs),
+                            "running_count": len(grouped_jobs.get("running", [])),
+                            "top_titles": [
+                                f"[{j.get('project', '')}] {j.get('title', '')}"
+                                for j in pending_jobs[:3]
+                            ],
+                        },
+                    )
 
             # 2.5 午后黄金小憩护航窗（12:45 ~ 13:55，不强行全屏打断，温柔浮窗邀请 20 分钟 Power Nap）
             nap_cfg = self.cfg.get("nap", {})
@@ -653,6 +740,87 @@ class HealthScheduler:
                 else:
                     self._active_is_bp_relief = False
                     self._trigger_stretch_locked(day_rec)
+
+    def _get_job_counts_cached_locked(self, now: datetime) -> Dict[str, int]:
+        """基于文件 mtime 的 O(1) 工单计数缓存，避免托盘菜单与 3s 看板刷新频繁跨进程锁读盘。"""
+        fpath = self.job_repo.filepath
+        if not os.path.exists(fpath):
+            self._cached_jobs_mtime = -1.0
+            self._cached_job_counts = {"running": 0, "pending": 0}
+            return dict(self._cached_job_counts)
+        try:
+            mt = os.path.getmtime(fpath)
+        except OSError:
+            return dict(self._cached_job_counts)
+        if mt != self._cached_jobs_mtime:
+            try:
+                self._cached_job_counts = self.job_repo.get_counts(now=now)
+                self._cached_jobs_mtime = mt
+            except Exception:
+                logging.debug("读取工单计数异常，沿用缓存", exc_info=True)
+        return dict(self._cached_job_counts)
+
+    @staticmethod
+    def _launch_safe_power_off(mode: str, delay_sec: int = 90, idle_guard_sec: float = 120.0) -> bool:
+        """统一调用经独立安全审计的守夜人五重门禁电源脚本（--detach 非阻塞）。"""
+        script_path = os.path.join(
+            os.path.expanduser("~"),
+            ".gemini",
+            "config",
+            "skills",
+            "nightwatch",
+            "scripts",
+            "safe_power_off.py",
+        )
+        if not os.path.exists(script_path):
+            logging.error("未找到安全电源脚本，取消电源动作: %s", script_path)
+            return False
+        python_exe = sys.executable
+        if python_exe.lower().endswith("pythonw.exe"):
+            cand = python_exe[:-11] + "python.exe"
+            if os.path.exists(cand):
+                python_exe = cand
+        flags = 0
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+        try:
+            subprocess.Popen(
+                [
+                    python_exe,
+                    script_path,
+                    "--mode",
+                    mode,
+                    "--delay",
+                    str(max(0, int(delay_sec))),
+                    "--idle-guard",
+                    f"{max(5.0, float(idle_guard_sec)):.1f}",
+                    "--detach",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+            return True
+        except OSError:
+            logging.error("拉起安全电源收尾脚本失败", exc_info=True)
+            return False
+
+    def execute_confirmed_power_off(
+        self,
+        mode: str,
+        delay_sec: int = 5,
+        idle_guard_sec: float = 55.0,
+    ) -> bool:
+        """供桌面 60s 倒计时取消条到期未取消时触发最终安全门禁电源收尾（idle_guard=55s 与 60s 倒计时严丝合缝）。"""
+        logging.info(
+            "桌面倒计时条未被取消，移交安全门禁电源脚本执行: mode=%s, delay=%ds, idle_guard=%.0fs",
+            mode,
+            delay_sec,
+            idle_guard_sec,
+        )
+        return self.power_launcher(mode, delay_sec, idle_guard_sec)
 
     def _get_eeg_retro_payload(self, minutes: float = 15.0) -> Dict[str, Any]:
         eeg_cfg = self.cfg.get("eeg", {})

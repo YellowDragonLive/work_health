@@ -12,6 +12,7 @@ HABIT_DATA_FILE = os.path.join(PROJECT_ROOT, "habit_data.json")
 HEALTH_DATA_FILE = os.path.join(PROJECT_ROOT, "health_data.json")
 JOURNAL_DATA_FILE = os.path.join(PROJECT_ROOT, "journal_data.json")
 LIFE_GAME_FILE = os.path.join(PROJECT_ROOT, "life_game.json")
+AGENT_JOBS_FILE = os.path.join(PROJECT_ROOT, "agent_jobs.json")
 LOG_FILE = os.path.join(PROJECT_ROOT, "app.log")
 
 SINGLETON_HOST = "127.0.0.1"
@@ -98,6 +99,15 @@ BP_RELIEF_PROMPT_VOICE_SCRIPT = (
     "温和释放一氧化氮舒张末梢血管，松开太阳穴与后槽牙，给舒张压松绑。"
 )
 
+REVIEW_INBOX_VOICE_SCRIPT = (
+    "早上好，现在是九点半黄金稳态验收时刻。"
+    "你的待人类确认收件箱里有智能体交卷的实物成果等待拍板，点开收件箱即可一眼验收。"
+)
+
+NIGHTWATCH_POWER_VOICE_SCRIPT = (
+    "全部守夜人任务已安全交卷并备齐审核材料。若你当前不在电脑前，系统将在倒计时结束后自动休息。"
+)
+
 DEFAULT_CONFIG = {
     "schema_version": 10,
     "current_week": 1,
@@ -109,6 +119,7 @@ DEFAULT_CONFIG = {
         "snooze_minutes": 15,
     },
     "sleep": {
+        "review_reminder_time": "09:30",  # 晨峰退去黄金验收时刻：仅当收件箱有待确认工单时提醒
         "ai_prep_time": "19:30",          # 节点0：19:30 与 AI 拟好明早 06:00 无人值守任务单（消灭算力空置焦虑）
         "calm_time": "20:30",             # 节点1：服茶氨酸 + 备好明早爬山装备/清桌面
         "bath_time": "21:00",             # 节点2：推荐提前锁屏离桌！去温水洗澡/泡脚+放松爬山肌群

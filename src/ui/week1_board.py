@@ -33,6 +33,7 @@ def open_week1_dashboard(
     get_status_snapshot: Optional[Callable[[], Dict[str, Any]]] = None,
     on_trigger_bp_relief: Optional[Callable[[], None]] = None,
     on_open_ai_planner: Optional[Callable[[], None]] = None,
+    on_open_review_inbox: Optional[Callable[[], None]] = None,
 ) -> None:
     """单例化打开或置顶第一周筑基看板。"""
     global _active_board
@@ -50,6 +51,7 @@ def open_week1_dashboard(
         get_status_snapshot=get_status_snapshot,
         on_trigger_bp_relief=on_trigger_bp_relief,
         on_open_ai_planner=on_open_ai_planner,
+        on_open_review_inbox=on_open_review_inbox,
     )
     _active_board.show()
 
@@ -75,6 +77,7 @@ class Week1Dashboard:
         get_status_snapshot: Optional[Callable[[], Dict[str, Any]]] = None,
         on_trigger_bp_relief: Optional[Callable[[], None]] = None,
         on_open_ai_planner: Optional[Callable[[], None]] = None,
+        on_open_review_inbox: Optional[Callable[[], None]] = None,
     ):
         self.parent = parent
         self.repo = repo
@@ -84,6 +87,7 @@ class Week1Dashboard:
         self.on_trigger_nap = on_trigger_nap
         self.on_trigger_bp_relief = on_trigger_bp_relief
         self.on_open_ai_planner = on_open_ai_planner
+        self.on_open_review_inbox = on_open_review_inbox
         self.get_status_snapshot = get_status_snapshot
         self.eeg_listener = eeg_listener
         self.win: Optional[tk.Toplevel] = None
@@ -255,9 +259,14 @@ class Week1Dashboard:
             st_txt = f"⏱ 距下次拉伸 {mins:02d}:{secs:02d}"
         nap_txt = "☁️ 今日已午休" if snap.get("nap_completed") else "☁️ 午休待开启"
         resets_left = max(0, 3 - int(snap.get("emergency_resets_used", 0)))
-        self._live_pill_lbl.configure(
-            text=f"{st_txt}   ·   {nap_txt}   ·   急救重置余 {resets_left}/3"
-        )
+        jobs_pending = int(snap.get("jobs_pending", 0))
+        jobs_running = int(snap.get("jobs_running", 0))
+        extra_parts = [st_txt, nap_txt, f"急救余 {resets_left}/3"]
+        if jobs_running > 0:
+            extra_parts.insert(0, f"🦉 运行中 {jobs_running}")
+        if jobs_pending > 0:
+            extra_parts.insert(0, f"📥 待拍板 {jobs_pending}")
+        self._live_pill_lbl.configure(text="   ·   ".join(extra_parts))
 
     def _render_content(self) -> None:
         if not self.body_frame:
@@ -884,6 +893,34 @@ class Week1Dashboard:
                 cursor="hand2",
             ).pack(side=tk.LEFT, padx=(0, 8))
 
+        if self.on_open_review_inbox is not None:
+            pending_cnt = 0
+            running_cnt = 0
+            if self.get_status_snapshot is not None:
+                try:
+                    snap_j = self.get_status_snapshot()
+                    pending_cnt = int(snap_j.get("jobs_pending", 0))
+                    running_cnt = int(snap_j.get("jobs_running", 0))
+                except Exception:
+                    pass
+            inbox_txt = (
+                f"📥 待我确认({pending_cnt})"
+                if pending_cnt > 0
+                else (f"🦉 守夜中({running_cnt})" if running_cnt > 0 else "📥 待确认(0)")
+            )
+            tk.Button(
+                footer,
+                text=inbox_txt,
+                command=self._open_review_inbox_from_board,
+                font=F.BTN_SUB,
+                fg="#041c13" if pending_cnt > 0 else C.CYAN,
+                bg=C.CYAN if pending_cnt > 0 else C.BG_CARD,
+                relief="flat",
+                padx=12,
+                pady=8,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 8))
+
         if self.on_open_ai_planner is not None:
             has_plan = bool(str(summary.get("today_ai_plan", "") or "").strip())
             tk.Button(
@@ -964,6 +1001,10 @@ class Week1Dashboard:
     def _open_ai_planner_from_board(self) -> None:
         if self.on_open_ai_planner is not None:
             self.on_open_ai_planner()
+
+    def _open_review_inbox_from_board(self) -> None:
+        if self.on_open_review_inbox is not None:
+            self.on_open_review_inbox()
 
     def _start_nap_from_board(self) -> None:
         self._on_close()

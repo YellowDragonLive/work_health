@@ -10,8 +10,6 @@
 import json
 import logging
 import os
-import shutil
-import threading
 from datetime import date, datetime, time as dt_time, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
@@ -23,8 +21,7 @@ from core.config import (
     LIFE_GAME_FILE,
     deep_merge_config,
 )
-
-_io_lock = threading.RLock()
+from core.file_lock import atomic_write_json, cross_process_lock
 
 
 def parse_hhmm(hhmm: str, fallback: dt_time = dt_time(22, 0)) -> dt_time:
@@ -55,7 +52,7 @@ class JsonStore:
         self.default_factory = default_factory
 
     def load(self) -> Any:
-        with _io_lock:
+        with cross_process_lock(self.filepath):
             if not os.path.exists(self.filepath):
                 return self.default_factory()
             try:
@@ -66,25 +63,11 @@ class JsonStore:
                 return self.default_factory()
 
     def save(self, data: Any) -> None:
-        with _io_lock:
-            parent = os.path.dirname(self.filepath)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            tmp_path = self.filepath + ".tmp"
-            bak_path = self.filepath + ".bak"
+        with cross_process_lock(self.filepath):
             try:
-                with open(tmp_path, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, indent=2, ensure_ascii=False)
-                if os.path.exists(self.filepath):
-                    shutil.copy2(self.filepath, bak_path)
-                os.replace(tmp_path, self.filepath)
+                atomic_write_json(self.filepath, data, keep_backup=True)
             except (OSError, PermissionError):
                 logging.error("原子保存 JSON 失败: %s", self.filepath, exc_info=True)
-                if os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError:
-                        pass
 
 
 def _default_habit_root() -> Dict[str, Any]:
@@ -98,6 +81,7 @@ def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -
     return {
         "sleep": {
             "target_bedtime": target_bedtime,
+            "review_notified": False,      # 09:30 黄金验收窗「待确认收件箱」提醒标记
             "ai_prep_notified": False,     # 19:30 与 AI 拟定明早 06:00 无人值守任务单提醒标记
             "calm_notified": False,        # 20:30 茶氨酸+备爬山包提醒标记
             "bath_notified": False,        # 21:00 脱屏去泡脚/洗澡松解提醒标记
@@ -151,13 +135,14 @@ class HabitRepository:
         self.life_game_store = JsonStore(life_game_path, dict)
 
     def load_config(self) -> Dict[str, Any]:
-        raw = self.config_store.load()
-        if not isinstance(raw, dict):
-            raw = {}
-        merged = deep_merge_config(raw)
-        if merged != raw:
-            self.config_store.save(merged)
-        return merged
+        with cross_process_lock(self.config_store.filepath):
+            raw = self.config_store.load()
+            if not isinstance(raw, dict):
+                raw = {}
+            merged = deep_merge_config(raw)
+            if merged != raw:
+                self.config_store.save(merged)
+            return merged
 
     def save_config(self, cfg: Dict[str, Any]) -> None:
         self.config_store.save(deep_merge_config(cfg))
@@ -166,7 +151,7 @@ class HabitRepository:
         cfg = cfg or self.load_config()
         target_bedtime = cfg["sleep"]["target_bedtime"]
         stretch_target = cfg["stretch"]["daily_target"]
-        with _io_lock:
+        with cross_process_lock(self.habit_store.filepath):
             root = self.habit_store.load()
             days = root.setdefault("days", {})
             if logical_date not in days:
@@ -192,7 +177,7 @@ class HabitRepository:
         cfg: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         cfg = cfg or self.load_config()
-        with _io_lock:
+        with cross_process_lock(self.habit_store.filepath):
             root = self.habit_store.load()
             days = root.setdefault("days", {})
             if logical_date not in days:
@@ -204,6 +189,12 @@ class HabitRepository:
             mutator(record)
             self.habit_store.save(root)
             return record
+
+    def mark_review_notified(self, logical_date: str) -> None:
+        self.update_day_record(
+            logical_date,
+            lambda r: r["sleep"].__setitem__("review_notified", True),
+        )
 
     def mark_calm_notified(self, logical_date: str) -> None:
         self.update_day_record(

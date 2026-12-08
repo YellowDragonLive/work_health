@@ -12,10 +12,13 @@ app.log
 *.log
 *.bak
 *.tmp
+*.tmp.*
+*.lock
 config.json
 habit_data.json
 health_data.json
 journal_data.json
+agent_jobs.json
 src/config.json
 src/health_data.json
 src/journal_data.json

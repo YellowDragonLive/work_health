@@ -35,6 +35,11 @@ from ui.nap_window import (
     show_nap_prompt_toast,
     show_stretch_pre_alert_toast,
 )
+from ui.review_inbox_window import (
+    open_review_inbox,
+    show_power_countdown_toast,
+    show_review_inbox_toast,
+)
 from ui.sleep_window import (
     BedtimeFullscreenWindow,
     MorningCheckinDialog,
@@ -102,21 +107,45 @@ class WorkHealthApp:
         return img
 
     def _format_tray_status(self, _item: Any = None) -> str:
-        snap = self.scheduler.get_status_snapshot()
-        mins, secs = divmod(snap["work_remaining_sec"], 60)
-        prefix = "⏸️ 已暂停" if snap["manual_paused"] else f"🌿 距拉伸 {mins:02d}:{secs:02d}"
-        eeg = snap.get("eeg", {})
-        eeg_prefix = ""
-        if eeg.get("wearing_active"):
-            st = eeg.get("state", "")
-            strain = float(eeg.get("strain", 0.0) or 0.0)
-            if st == "cooling_recovery":
-                eeg_prefix = f"🔥熔断({strain:.0f}) | "
-            elif st == "flow_green":
-                eeg_prefix = f"🧠绿区({strain:.0f}) | "
-            else:
-                eeg_prefix = f"🧠在岗({strain:.0f}) | "
-        return f"{eeg_prefix}{prefix} | 今日 {snap['stretch_done']}/{snap['stretch_target']} | 🌙{snap['target_bedtime']}锁屏"
+        try:
+            snap = self.scheduler.get_status_snapshot()
+            mins, secs = divmod(snap["work_remaining_sec"], 60)
+            prefix = "⏸️ 已暂停" if snap["manual_paused"] else f"🌿 距拉伸 {mins:02d}:{secs:02d}"
+            eeg = snap.get("eeg", {})
+            eeg_prefix = ""
+            if eeg.get("wearing_active"):
+                st = eeg.get("state", "")
+                strain = float(eeg.get("strain", 0.0) or 0.0)
+                if st == "cooling_recovery":
+                    eeg_prefix = f"🔥熔断({strain:.0f}) | "
+                elif st == "flow_green":
+                    eeg_prefix = f"🧠绿区({strain:.0f}) | "
+                else:
+                    eeg_prefix = f"🧠在岗({strain:.0f}) | "
+            jobs_pending = int(snap.get("jobs_pending", 0))
+            jobs_running = int(snap.get("jobs_running", 0))
+            job_suffix = ""
+            if jobs_pending > 0:
+                job_suffix += f" | 📥待确认{jobs_pending}"
+            if jobs_running > 0:
+                job_suffix += f" | 🦉跑{jobs_running}"
+            return f"{eeg_prefix}{prefix} | 今日 {snap['stretch_done']}/{snap['stretch_target']} | 🌙{snap['target_bedtime']}锁屏{job_suffix}"
+        except Exception:
+            logging.debug("托盘状态栏格式化异常", exc_info=True)
+            return "🌿 Work Health 运行中"
+
+    def _format_inbox_menu_label(self, _item: Any = None) -> str:
+        try:
+            snap = self.scheduler.get_status_snapshot()
+            pending = int(snap.get("jobs_pending", 0))
+            running = int(snap.get("jobs_running", 0))
+            if pending > 0:
+                return f"📥 待人类确认收件箱 ({pending} 项待拍板)"
+            if running > 0:
+                return f"🦉 守夜人工单中心 ({running} 项运行中)"
+            return "📥 待人类确认收件箱 (空)"
+        except Exception:
+            return "📥 待人类确认收件箱"
 
     def _toggle_voice(self, _icon: Any, _item: Any) -> None:
         cfg = self.repo.load_config()
@@ -173,6 +202,10 @@ class WorkHealthApp:
             pystray.MenuItem(
                 "🤖 打开明日 06:00 AI 无人值守派单舱",
                 lambda _i, _m: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
+            ),
+            pystray.MenuItem(
+                self._format_inbox_menu_label,
+                lambda _i, _m: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
             ),
             pystray.MenuItem(
                 "😴 开启 20 分钟黄金午休 (Power Nap)",
@@ -248,6 +281,36 @@ class WorkHealthApp:
                 get_status_snapshot=self.scheduler.get_status_snapshot,
                 on_trigger_bp_relief=self.scheduler.trigger_bp_relief_now,
                 on_open_ai_planner=lambda: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
+                on_open_review_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+            )
+
+        elif event_type == "OPEN_REVIEW_INBOX":
+            open_review_inbox(
+                parent=self.tk_root,
+                job_repo=self.scheduler.job_repo,
+                on_changed=refresh_active_dashboard_if_open,
+            )
+
+        elif event_type == "REVIEW_INBOX_PROMPT":
+            show_review_inbox_toast(
+                parent=self.tk_root,
+                review_time=str(payload.get("review_time", "09:30")),
+                pending_count=int(payload.get("pending_count", 0)),
+                top_titles=list(payload.get("top_titles", [])),
+                voice=self.voice,
+                on_open_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+            )
+
+        elif event_type == "NIGHTWATCH_POWER_PROMPT":
+            show_power_countdown_toast(
+                parent=self.tk_root,
+                mode=str(payload.get("mode", "sleep")),
+                countdown_sec=int(payload.get("countdown_sec", 60)),
+                jobs=list(payload.get("jobs", [])),
+                voice=self.voice,
+                on_confirm_power=lambda m: self.scheduler.execute_confirmed_power_off(
+                    m, delay_sec=5, idle_guard_sec=55.0
+                ),
             )
 
         elif event_type == "OPEN_AI_PLANNER":
