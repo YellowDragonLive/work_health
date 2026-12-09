@@ -33,11 +33,13 @@ from core.config import (
     BP_RELIEF_PROMPT_VOICE_SCRIPT,
     CONFIG_FILE,
     DEFAULT_CONFIG,
+    FREE_REST_DONE_VOICE_SCRIPT,
     HEAVY_SCAN_VOICE_SCRIPT,
     NAP_PROMPT_VOICE_SCRIPT,
     NAP_START_VOICE_SCRIPT,
     NAP_WAKE_VOICE_SCRIPT,
     NIGHTWATCH_POWER_VOICE_SCRIPT,
+    STRETCH_PRE_ALERT_VOICE_SCRIPT,
     VOICE_MEMOS_FILE,
     XUNXIANG_MASTER_MINUTES,
     XUNXIANG_MASTER_VOICE_SCRIPT,
@@ -166,6 +168,8 @@ def collect_all_work_health_phrases() -> List[Tuple[str, bool, str]]:
     add(BP_RELIEF_PROMPT_VOICE_SCRIPT, False, "config.BP_RELIEF_PROMPT_VOICE_SCRIPT")
     add(NIGHTWATCH_POWER_VOICE_SCRIPT, False, "config.NIGHTWATCH_POWER_VOICE_SCRIPT")
     add(XUNXIANG_MASTER_VOICE_SCRIPT, False, "config.XUNXIANG_MASTER_VOICE_SCRIPT")
+    add(STRETCH_PRE_ALERT_VOICE_SCRIPT, False, "config.STRETCH_PRE_ALERT_VOICE_SCRIPT")
+    add(FREE_REST_DONE_VOICE_SCRIPT, False, "config.FREE_REST_DONE_VOICE_SCRIPT")
 
     # 2. main.py / memo_window.py / stretch_window.py 固定提示语
     fixed_status = [
@@ -174,7 +178,7 @@ def collect_all_work_health_phrases() -> List[Tuple[str, bool, str]]:
         ("语音播报引导已开启。", "main.voice_enabled"),
         ("好的，已为您推迟十分钟后再提醒。", "memo.snooze_10m"),
         ("脑电哨兵确认你的前额紧绷已退回绿区，物理灭火完成！", "stretch.eeg_green"),
-        ("本轮拉伸完成，已自动为你点亮勋章，欢迎回到工作状态。", "stretch.completed"),
+        ("本轮十分钟带练完成，已为你点亮勋章，现在进入二十五分钟自由活动时间，去好好放松吧。", "stretch.completed_10m"),
         ("休息时间结束。检测到期间仍在操作键鼠，本次未自动点亮勋章。", "stretch.unfinished"),
     ]
     for txt, lbl in fixed_status:
@@ -222,13 +226,19 @@ def collect_all_work_health_phrases() -> List[Tuple[str, bool, str]]:
             f"sleep.bedtime_{ce}",
         )
 
-    # 4. review_inbox_window.py 驯象人 35 分钟巡检播报（1~15 项待批阅）
+    # 4. review_inbox_window.py 驯象人巡检 & 25m 自由活动结束播报（1~15 项待批阅）
     for count in range(1, 16):
         add(
             f"工作确认节拍到了，收件箱里有 {count} 项新交付物待批阅，"
             f"点开收件箱将自动开启总台{XUNXIANG_MASTER_MINUTES}分钟批阅发包沙漏。",
             False,
             f"inbox.digest_{count}",
+        )
+        add(
+            f"二十五分钟自由活动结束了，收件箱里有 {count} 项新交付物，"
+            f"可以回桌开启新一轮十五分钟工作啦。",
+            False,
+            f"free_rest.done_{count}",
         )
 
     # 5. stretches.py 全部 8 套拉伸处方 + 脑电红灯灭火处方

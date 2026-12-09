@@ -259,11 +259,17 @@ class Week1Dashboard:
             snap = self.get_status_snapshot()
         except Exception:
             return
-        mins, secs = divmod(int(snap.get("work_remaining_sec", 0)), 60)
+        phase = snap.get("phase", "work")
         if snap.get("manual_paused"):
-            st_txt = "⏸️ 久坐计时已暂停"
+            st_txt = "⏸️ 节拍计时已暂停"
+        elif phase == "free_rest":
+            fm, fs = divmod(int(snap.get("free_rest_remaining_sec", 0)), 60)
+            st_txt = f"🛋️ 自由活动 {fm:02d}:{fs:02d}"
+        elif phase == "pre_work":
+            st_txt = f"🌅 {snap.get('work_start_time', '09:00')} 开工"
         else:
-            st_txt = f"⏱ 距下次拉伸 {mins:02d}:{secs:02d}"
+            mins, secs = divmod(int(snap.get("work_remaining_sec", 0)), 60)
+            st_txt = f"⏱ 本轮工作 {mins:02d}:{secs:02d}"
         nap_txt = "☁️ 今日已午休" if snap.get("nap_completed") else "☁️ 午休待开启"
         resets_left = max(0, 3 - int(snap.get("emergency_resets_used", 0)))
         jobs_pending = int(snap.get("jobs_pending", 0))

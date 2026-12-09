@@ -15,7 +15,11 @@ from core.job_store import AgentJobRepository
 from core.media import VoiceAnnouncer
 from core.memo_store import VoiceMemoRepository
 from ui.memo_window import play_gentle_chime_async
-from ui.nap_window import dismiss_active_bp_prompt, dismiss_active_nap_prompt
+from ui.nap_window import (
+    dismiss_active_bp_prompt,
+    dismiss_active_free_rest_toast,
+    dismiss_active_nap_prompt,
+)
 from ui.theme import DayTheme as C, Fonts as F
 
 SAFE_DIRECT_EXTS = frozenset(
@@ -299,6 +303,7 @@ def show_power_countdown_toast(
     dismiss_active_review_toast()
     dismiss_active_nap_prompt()
     dismiss_active_bp_prompt()
+    dismiss_active_free_rest_toast()
 
     voice.speak(NIGHTWATCH_POWER_VOICE_SCRIPT, rate_override=-1)
 

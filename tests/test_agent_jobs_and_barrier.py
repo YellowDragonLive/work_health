@@ -88,6 +88,9 @@ def test_blocked_or_stale_job_suppresses_auto_power_off(tmp_path):
 def test_scheduler_locked_night_power_trigger_and_digest_review_prompt(tmp_path):
     """验证锁屏夜间全员交卷自动触发安全睡眠 + 白天每整 35m 巡检在有待审项时触发收件箱提醒（绝不与晨起叠窗）。"""
     repo = _make_repo(tmp_path)
+    cfg = repo.load_config()
+    cfg["sleep"]["inbox_digest_enabled"] = True
+    repo.save_config(cfg)
     jrepo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
     events = []
     power_calls = []
@@ -259,6 +262,9 @@ def test_review_inbox_ui_and_nightwatch_job_cli_non_utf8(tmp_path):
 def test_park_and_unpark_job_silences_35m_digest_and_preserves_barrier(tmp_path):
     """验证暂存搁置区（等网络/待打磨）：移入 parked 后不计入 pending、35m 巡检彻底静音、不被归档裁剪、不阻塞电源栅栏，且可一键移回。"""
     repo = _make_repo(tmp_path)
+    cfg = repo.load_config()
+    cfg["sleep"]["inbox_digest_enabled"] = True
+    repo.save_config(cfg)
     jrepo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
     events = []
     cur_dt = [datetime(2026, 12, 9, 10, 50, 5)]
@@ -290,7 +296,7 @@ def test_park_and_unpark_job_silences_35m_digest_and_preserves_barrier(tmp_path)
 
     # 3. 禁止误把 running / resolved / canceled 工单 park；历史归档 > 100 条绝不误裁 parked
     j_run = jrepo.register_job("active", "运行中", power_policy="sleep", cutoff_hhmm="23:00", now=cur_dt[0])
-    assert jrepo.park_job(j_run["id"], reason="不应生效") is False
+    assert jrepo.park_job(j_run["id"], reason="不应生效", now=cur_dt[0]) is False
     j_can = jrepo.register_job("can", "取消单", power_policy="none", cutoff_hhmm="23:00", now=cur_dt[0])
     jrepo.cancel_job(j_can["id"], now=cur_dt[0])
     assert jrepo.park_job(j_can["id"], reason="不应生效") is False

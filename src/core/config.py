@@ -59,8 +59,16 @@ XUNXIANG_MASTER_VOICE_SCRIPT = (
     "下一轮等看到初步成果，或者放松时找到新灵感再来讨论。"
 )
 
+STRETCH_PRE_ALERT_VOICE_SCRIPT = (
+    "还有一分钟收尾封单，马上进入十分钟降压带练。"
+)
+
+FREE_REST_DONE_VOICE_SCRIPT = (
+    "二十五分钟自由活动结束了，可以回桌开启新一轮十五分钟工作，或者再放松二十五分钟。"
+)
+
 DEFAULT_CONFIG = {
-    "schema_version": 11,
+    "schema_version": 12,
     "nap": {
         "enabled": True,
         "start_time": "12:45",            # 午后警觉低谷入口，温柔提醒黄金小憩
@@ -69,7 +77,7 @@ DEFAULT_CONFIG = {
         "snooze_minutes": 15,
     },
     "sleep": {
-        "inbox_digest_enabled": True,     # 🐘 驯象人日间批处理巡检：每整 35 分钟检查一次收件箱（有交付物才喊、无货闭嘴）
+        "inbox_digest_enabled": False,    # 单轨 15m->10m->25m 模式默认关闭独立 35m 巡检（改为 25m 自由结束时统一报收件箱，彻底零冲突）
         "inbox_digest_interval_minutes": 35,
         "inbox_digest_start": "08:30",
         "inbox_digest_end": "20:30",
@@ -87,13 +95,15 @@ DEFAULT_CONFIG = {
         "auto_lock_screen": True,
     },
     "stretch": {
-        "work_minutes": 35,
-        "stretch_seconds": 180,
-        "pre_alert_seconds": 30,
-        "snooze_minutes": 5,
+        "work_start_time": "09:00",       # 09:00 开启单轨工作/带练节拍（09:00 前静默不打扰）
+        "work_minutes": 15,               # 每轮工作 15 分钟强制打断
+        "stretch_seconds": 600,           # 10 分钟三段式降压语音带练
+        "free_rest_minutes": 25,          # 带练完成后 25 分钟完全离屏自由活动
+        "pre_alert_seconds": 60,          # 第 14 分钟提前 60 秒柔和预告收尾封单
+        "snooze_minutes": 2,              # 预告胶囊最多延 2 分钟封单
         "quick_snooze_seconds": 60,
-        "bp_relief_time": "16:45",        # 傍晚血压小高峰专属 3 分钟血管减压操提醒点（上午已融入 35m 轮转）
-        "daily_target": 5,
+        "bp_relief_time": "16:45",        # 傍晚血压小高峰提醒点（常规 10m 带练已全程内置血管减压段）
+        "daily_target": 6,                # 每日 6 轮（累计 60 分钟温和降压带练）
         "idle_pause_seconds": 900,
     },
     "eeg": {
@@ -145,5 +155,16 @@ def deep_merge_config(user_cfg: dict) -> dict:
                     merged[key][sub_k] = sub_v
         else:
             merged[key] = val
+
+    # v11 -> v12 单轨节律迁移（09:00 开工 · 15m 工作 ➔ 10m 降压带练 ➔ 25m 自由活动，关闭冲突的独立 35m 巡检）
+    if old_ver < 12:
+        merged["stretch"]["work_start_time"] = DEFAULT_CONFIG["stretch"]["work_start_time"]
+        merged["stretch"]["work_minutes"] = DEFAULT_CONFIG["stretch"]["work_minutes"]
+        merged["stretch"]["stretch_seconds"] = DEFAULT_CONFIG["stretch"]["stretch_seconds"]
+        merged["stretch"]["free_rest_minutes"] = DEFAULT_CONFIG["stretch"]["free_rest_minutes"]
+        merged["stretch"]["pre_alert_seconds"] = DEFAULT_CONFIG["stretch"]["pre_alert_seconds"]
+        merged["stretch"]["snooze_minutes"] = DEFAULT_CONFIG["stretch"]["snooze_minutes"]
+        merged["stretch"]["daily_target"] = DEFAULT_CONFIG["stretch"]["daily_target"]
+        merged["sleep"]["inbox_digest_enabled"] = False
 
     return merged

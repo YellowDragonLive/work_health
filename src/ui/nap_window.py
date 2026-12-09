@@ -11,9 +11,11 @@ from typing import Callable, Optional
 
 from core.config import (
     BP_RELIEF_PROMPT_VOICE_SCRIPT,
+    FREE_REST_DONE_VOICE_SCRIPT,
     NAP_PROMPT_VOICE_SCRIPT,
     NAP_START_VOICE_SCRIPT,
     NAP_WAKE_VOICE_SCRIPT,
+    STRETCH_PRE_ALERT_VOICE_SCRIPT,
 )
 from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
 from core.meditation_player import MeditationBlindBoxPlayer
@@ -22,6 +24,20 @@ from ui.theme import DayTheme as DC, Fonts as F, NapTheme as NP
 _active_pre_alert: Optional[tk.Toplevel] = None
 _active_nap_prompt: Optional[tk.Toplevel] = None
 _active_bp_prompt: Optional[tk.Toplevel] = None
+_active_free_rest_toast: Optional[tk.Toplevel] = None
+
+
+def dismiss_active_free_rest_toast() -> None:
+    """立即销毁残留的 25 分钟自由活动结束浮窗。"""
+    global _active_free_rest_toast
+    win = _active_free_rest_toast
+    _active_free_rest_toast = None
+    if win is not None:
+        try:
+            if win.winfo_exists():
+                win.destroy()
+        except tk.TclError:
+            pass
 
 
 def dismiss_active_pre_alert() -> None:
@@ -70,10 +86,14 @@ def show_stretch_pre_alert_toast(
     snooze_minutes: int,
     on_start_now: Callable[[], None],
     on_snooze: Callable[[], None],
+    voice: Optional[VoiceAnnouncer] = None,
+    stretch_minutes: int = 10,
 ) -> None:
-    """拉伸前 30 秒非抢焦点微型预告胶囊（右下角，不打断打字与当前窗口焦点）。"""
+    """带练前 60 秒非抢焦点微型预告胶囊（右下角，不打断打字与当前窗口焦点）。"""
     global _active_pre_alert
     dismiss_active_pre_alert()
+    if voice is not None:
+        voice.speak(STRETCH_PRE_ALERT_VOICE_SCRIPT)
 
     toast = tk.Toplevel(parent)
     _active_pre_alert = toast
@@ -81,7 +101,7 @@ def show_stretch_pre_alert_toast(
     toast.attributes("-topmost", True)
     toast.configure(bg=DC.ACCENT)
 
-    w, h = 420, 86
+    w, h = 440, 86
     sw = toast.winfo_screenwidth()
     sh = toast.winfo_screenheight()
     toast.geometry(f"{w}x{h}+{sw - w - 24}+{sh - h - 68}")
@@ -93,19 +113,25 @@ def show_stretch_pre_alert_toast(
     top_row.pack(fill=tk.X)
 
     remain = [max(3, int(seconds_left))]
+    s_mins = max(1, int(stretch_minutes))
     lbl_title = tk.Label(
         top_row,
-        text=f"🌿 {remain[0]} 秒后开启 3 分钟语音拉伸",
+        text=f"🌿 {remain[0]} 秒后开启 {s_mins} 分钟降压语音带练",
         font=F.BODY,
         fg=DC.ACCENT_BRIGHT,
         bg=DC.BG_CARD,
     )
     lbl_title.pack(side=tk.LEFT)
 
+    def _close_pre() -> None:
+        if voice is not None:
+            voice.stop()
+        dismiss_active_pre_alert()
+
     tk.Button(
         top_row,
         text="✕",
-        command=dismiss_active_pre_alert,
+        command=_close_pre,
         font=F.SMALL,
         fg=DC.FG_MUTED,
         bg=DC.BG_CARD,
@@ -126,10 +152,14 @@ def show_stretch_pre_alert_toast(
     ).pack(side=tk.LEFT)
 
     def _do_snooze() -> None:
+        if voice is not None:
+            voice.stop()
         dismiss_active_pre_alert()
         on_snooze()
 
     def _do_start() -> None:
+        if voice is not None:
+            voice.stop()
         dismiss_active_pre_alert()
         on_start_now()
 
@@ -170,10 +200,146 @@ def show_stretch_pre_alert_toast(
         if remain[0] <= 0:
             dismiss_active_pre_alert()
             return
-        lbl_title.configure(text=f"🌿 {remain[0]} 秒后开启 3 分钟语音拉伸")
+        lbl_title.configure(text=f"🌿 {remain[0]} 秒后开启 {s_mins} 分钟降压语音带练")
         toast.after(1000, _tick)
 
     toast.after(1000, _tick)
+
+
+def show_free_rest_done_toast(
+    parent: tk.Tk,
+    work_minutes: int,
+    free_rest_minutes: int,
+    pending_count: int,
+    top_titles: list,
+    voice: VoiceAnnouncer,
+    on_start_work: Callable[[], None],
+    on_extend_free_rest: Callable[[], None],
+    on_open_inbox: Optional[Callable[[], None]] = None,
+) -> None:
+    """25 分钟自由离屏活动结束时的柔和提醒卡（顺带播报收件箱待批阅数量，支持一键续休 25m）。"""
+    global _active_free_rest_toast
+    dismiss_active_free_rest_toast()
+
+    if pending_count > 0:
+        speech = (
+            f"二十五分钟自由活动结束了，收件箱里有 {pending_count} 项新交付物，"
+            f"可以回桌开启新一轮十五分钟工作啦。"
+        )
+    else:
+        speech = FREE_REST_DONE_VOICE_SCRIPT
+    voice.speak(speech)
+
+    toast = tk.Toplevel(parent)
+    _active_free_rest_toast = toast
+    toast.overrideredirect(True)
+    toast.attributes("-topmost", True)
+    toast.configure(bg=DC.ACCENT)
+
+    w = 480
+    h = 164 if pending_count > 0 else 132
+    sw = toast.winfo_screenwidth()
+    sh = toast.winfo_screenheight()
+    toast.geometry(f"{w}x{h}+{sw - w - 24}+{sh - h - 68}")
+
+    inner = tk.Frame(toast, bg=DC.BG_CARD, padx=18, pady=14)
+    inner.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+
+    top_row = tk.Frame(inner, bg=DC.BG_CARD)
+    top_row.pack(fill=tk.X)
+    tk.Label(
+        top_row,
+        text=f"🛋️ {free_rest_minutes} 分钟自由活动结束 · 可开启新一轮 {work_minutes}m 工作",
+        font=F.BODY,
+        fg=DC.ACCENT_BRIGHT,
+        bg=DC.BG_CARD,
+    ).pack(side=tk.LEFT)
+
+    def _close_only() -> None:
+        voice.stop()
+        dismiss_active_free_rest_toast()
+
+    tk.Button(
+        top_row,
+        text="✕",
+        command=_close_only,
+        font=F.SMALL,
+        fg=DC.FG_MUTED,
+        bg=DC.BG_CARD,
+        relief="flat",
+        bd=0,
+        cursor="hand2",
+    ).pack(side=tk.RIGHT)
+
+    if pending_count > 0:
+        preview = "  |  ".join(str(t) for t in top_titles[:2])
+        body_txt = f"📥 收件箱有 {pending_count} 项待批阅：{preview}"
+    else:
+        body_txt = "📭 收件箱暂无新交付物，若想继续离屏放松可直接续休 25 分钟。"
+    tk.Label(
+        inner,
+        text=body_txt,
+        font=F.SMALL,
+        fg=DC.FG_SUB,
+        bg=DC.BG_CARD,
+        wraplength=w - 40,
+        justify="left",
+    ).pack(anchor="w", pady=(8, 12))
+
+    btn_row = tk.Frame(inner, bg=DC.BG_CARD)
+    btn_row.pack(fill=tk.X)
+
+    def _start_round() -> None:
+        voice.stop()
+        dismiss_active_free_rest_toast()
+        on_start_work()
+        if pending_count > 0 and on_open_inbox is not None:
+            on_open_inbox()
+
+    def _extend_rest() -> None:
+        voice.stop()
+        dismiss_active_free_rest_toast()
+        on_extend_free_rest()
+
+    tk.Button(
+        btn_row,
+        text=f"🛋️ 再自由放松 {free_rest_minutes} 分钟",
+        command=_extend_rest,
+        font=F.SMALL,
+        fg=DC.FG_SUB,
+        bg=DC.BG_STEP_IDLE,
+        activebackground=DC.BG_HOVER,
+        activeforeground=DC.FG_MAIN,
+        relief="flat",
+        padx=12,
+        pady=4,
+        cursor="hand2",
+    ).pack(side=tk.RIGHT, padx=(8, 0))
+
+    start_label = (
+        f"📥 看收件箱并开 {work_minutes}m 工作"
+        if pending_count > 0
+        else f"🚀 开启新一轮 {work_minutes}m 工作"
+    )
+    tk.Button(
+        btn_row,
+        text=start_label,
+        command=_start_round,
+        font=F.SMALL,
+        fg="#041c13",
+        bg=DC.ACCENT_BRIGHT,
+        activebackground=DC.ACCENT,
+        activeforeground="#041c13",
+        relief="flat",
+        padx=12,
+        pady=4,
+        cursor="hand2",
+    ).pack(side=tk.RIGHT)
+
+    toast.after(45000, lambda: _active_free_rest_toast is toast and dismiss_active_free_rest_toast())
+    toast.update_idletasks()
+    req_h = max(h, toast.winfo_reqheight() + 4)
+    toast.geometry(f"{w}x{req_h}+{sw - w - 24}+{sh - req_h - 68}")
 
 
 def show_nap_prompt_toast(
@@ -457,6 +623,7 @@ class NapSessionWindow:
         dismiss_active_pre_alert()
         dismiss_active_nap_prompt()
         dismiss_active_bp_prompt()
+        dismiss_active_free_rest_toast()
         pause_external_media()
 
         # 启动极轻柔 Delta 颂钵护航：有冥想人声时以极低 0.10 托底，播毕后再上浮至 0.18 陪伴并缓慢淡出至静音

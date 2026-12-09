@@ -147,23 +147,23 @@ def test_stretch_30s_pre_alert_triggers_once_before_fullscreen(tmp_path):
         eeg_listener=EegSentinelListener(enabled=False),
     )
 
-    # 距离拉伸还剩 35 秒 -> 不预告
-    sched.work_remaining_sec = 35.0
+    # 距离拉伸还剩 65 秒 -> 不预告（默认提前 60 秒预告）
+    sched.work_remaining_sec = 65.0
     sched.tick(1.0)
     assert [e for e in events if e[0] == "STRETCH_PRE_ALERT"] == []
 
-    # 跨进 30 秒门槛 -> 精准派发 1 次 STRETCH_PRE_ALERT
+    # 跨进 60 秒门槛 -> 精准派发 1 次 STRETCH_PRE_ALERT
     sched.tick(5.0)
     pre_alerts = [e for e in events if e[0] == "STRETCH_PRE_ALERT"]
     assert len(pre_alerts) == 1
-    assert 25 <= pre_alerts[0][1]["seconds_left"] <= 30
+    assert 55 <= pre_alerts[0][1]["seconds_left"] <= 60
 
-    # 继续倒数到 15 秒 -> 不重复连发
+    # 继续倒数到 45 秒 -> 不重复连发
     sched.tick(10.0)
     assert len([e for e in events if e[0] == "STRETCH_PRE_ALERT"]) == 1
 
     # 归零 -> 切入 STRETCH_SESSION 并重置预告标记
-    sched.tick(25.0)
+    sched.tick(55.0)
     assert events[-1][0] == "STRETCH_SESSION"
     assert sched._pre_alert_sent_for_cycle is False
 
@@ -375,7 +375,7 @@ def test_malformed_legacy_nap_null_and_none_schema_version(tmp_path):
     from core.config import deep_merge_config
 
     merged = deep_merge_config({"schema_version": None, "sleep": {"target_bedtime": "22:00"}})
-    assert merged["schema_version"] == 11
+    assert merged["schema_version"] == 12
     assert merged["nap"]["duration_minutes"] == 20
 
     # 验证白名单清洗 v2 历史残渣字段，同时保留合法自定义值
@@ -430,10 +430,11 @@ def test_away_reset_after_pc_sleep_resume_and_mouse_micro_jitter(tmp_path):
         eeg_listener=EegSentinelListener(enabled=False),
     )
 
-    total = sched.work_total_sec  # 2100s (35m)
-    # 1. 工作 30 分钟，还剩 5 分钟
-    sched.tick(1800.0)
-    assert int(sched.work_remaining_sec) == total - 1800
+    total = sched.work_total_sec  # 默认 900s (15m)
+    work_step = int(total * 0.6)  # 工作 60% 进度，远离预告线
+    # 1. 工作一段进度
+    sched.tick(float(work_step))
+    assert int(sched.work_remaining_sec) == total - work_step
 
     # 模拟电脑休眠/Modern Standby 40 分钟后，用户一晃鼠标唤醒：idle=0.1, locked=False, run_forever 截断 dt_sec=5.0
     cur_dt[0] += timedelta(minutes=40)
@@ -442,27 +443,27 @@ def test_away_reset_after_pc_sleep_resume_and_mouse_micro_jitter(tmp_path):
     assert int(sched.work_remaining_sec) == total
     assert events == []
 
-    # 2. 再次工作 30 分钟，还剩 5 分钟
+    # 2. 再次工作一段进度
     cur_dt[0] += timedelta(seconds=1)
-    sched.tick(1800.0)
-    assert int(sched.work_remaining_sec) == total - 1800
+    sched.tick(float(work_step))
+    assert int(sched.work_remaining_sec) == total - work_step
 
     # 离开电脑 12 分钟（720s < 900s），期间鼠标光头偶发微抖 2 秒，随后继续离开 5 分钟（总计 17 分钟 >= 15 分钟）
     idle_val[0] = 720.0
     sched.tick(5.0)
-    assert int(sched.work_remaining_sec) == total - 1800
+    assert int(sched.work_remaining_sec) == total - work_step
 
     # 偶发微抖 2 秒（< 6s 复工确认门限），不应抹掉前 12 分钟的离席累计，且不误扣工作倒计时
     idle_val[0] = 0.0
     sched.tick(2.0)
     assert sched._away_accumulated_sec >= 720.0
-    assert int(sched.work_remaining_sec) == total - 1800
+    assert int(sched.work_remaining_sec) == total - work_step
 
     # 离散微抖间歇爬升期（idle=10s）清零 _active_return_sec 且绝不阻断 22:00 睡前拦截
     idle_val[0] = 10.0
     sched.tick(1.0)
     assert sched._active_return_sec == 0.0
-    assert int(sched.work_remaining_sec) == total - 1800
+    assert int(sched.work_remaining_sec) == total - work_step
 
     # 继续离开 5 分钟（300s），累计 1020s >= 900s -> 满血重置 35 分钟！
     idle_val[0] = 300.0

@@ -78,6 +78,9 @@ def test_scheduler_35m_inbox_digest_silent_when_empty_and_yields_to_fullscreen_m
         config_path=str(tmp_path / "config.json"),
         habit_path=str(tmp_path / "habits.json"),
     )
+    cfg = hab_repo.load_config()
+    cfg["sleep"]["inbox_digest_enabled"] = True
+    hab_repo.save_config(cfg)
     job_repo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
     events = []
     cur_now = [datetime(2026, 12, 9, 10, 50, 5)]

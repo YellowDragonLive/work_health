@@ -147,6 +147,7 @@ class HealthScheduler:
 
         self._sleep_suppress_until: Optional[datetime] = None
         self._nap_snooze_until: Optional[datetime] = None
+        self._free_rest_until: Optional[datetime] = None
         self._pre_alert_sent_for_cycle: bool = False
         self._morning_prompted_for_date: Optional[str] = None
         self._last_job_poll_mono: float = -999.0
@@ -169,23 +170,37 @@ class HealthScheduler:
 
     def _apply_config_durations(self) -> None:
         if self.test_mode:
+            self.work_start_time_str = "00:00"
             self.work_total_sec = 45
             self.stretch_duration_sec = 30
+            self.firefight_duration_sec = 30
+            self.free_rest_duration_sec = 15
             self.stretch_snooze_sec = 20
             self.stretch_quick_snooze_sec = 10
             self.idle_reset_sec = 120
             self.pre_alert_sec = 10
             self.nap_duration_sec = 20
         else:
-            stretch_cfg = self.cfg["stretch"]
+            stretch_cfg = self.cfg.get("stretch", {})
             nap_cfg = self.cfg.get("nap", {})
-            self.work_total_sec = int(stretch_cfg.get("work_minutes", 35)) * 60
-            self.stretch_duration_sec = int(stretch_cfg.get("stretch_seconds", 180))
-            self.stretch_snooze_sec = int(stretch_cfg.get("snooze_minutes", 5)) * 60
-            self.stretch_quick_snooze_sec = max(15, int(stretch_cfg.get("quick_snooze_seconds", 60)))
-            self.idle_reset_sec = int(stretch_cfg.get("idle_pause_seconds", 900))
-            self.pre_alert_sec = max(0, int(stretch_cfg.get("pre_alert_seconds", 30)))
-            self.nap_duration_sec = max(60, int(nap_cfg.get("duration_minutes", 20)) * 60)
+
+            def _safe_int(mapping: dict, key: str, default: int, lo: int) -> int:
+                try:
+                    val = int(mapping.get(key, default))
+                except (TypeError, ValueError):
+                    val = default
+                return max(lo, val)
+
+            self.work_start_time_str = str(stretch_cfg.get("work_start_time", "09:00") or "09:00")
+            self.work_total_sec = _safe_int(stretch_cfg, "work_minutes", 15, 1) * 60
+            self.stretch_duration_sec = _safe_int(stretch_cfg, "stretch_seconds", 600, 15)
+            self.firefight_duration_sec = 180
+            self.free_rest_duration_sec = _safe_int(stretch_cfg, "free_rest_minutes", 25, 0) * 60
+            self.stretch_snooze_sec = _safe_int(stretch_cfg, "snooze_minutes", 2, 1) * 60
+            self.stretch_quick_snooze_sec = _safe_int(stretch_cfg, "quick_snooze_seconds", 60, 15)
+            self.idle_reset_sec = _safe_int(stretch_cfg, "idle_pause_seconds", 900, 60)
+            self.pre_alert_sec = _safe_int(stretch_cfg, "pre_alert_seconds", 60, 0)
+            self.nap_duration_sec = _safe_int(nap_cfg, "duration_minutes", 20, 1) * 60
 
     def reload_config(self) -> None:
         with self._lock:
@@ -205,11 +220,26 @@ class HealthScheduler:
             target_cnt = int(day_rec["stretch"].get("target_count", self.cfg["stretch"]["daily_target"]))
             nap_info = day_rec.get("nap", {})
             job_counts = self._get_job_counts_cached_locked(now=now)
+            free_rem = 0
+            if self._free_rest_until is not None:
+                free_rem = max(0, int((self._free_rest_until - now).total_seconds()))
+            if self.active_modal == "STRETCH":
+                phase = "stretch"
+            elif free_rem > 0:
+                phase = "free_rest"
+            elif self._is_before_work_start_locked(now):
+                phase = "pre_work"
+            else:
+                phase = "work"
             return {
+                "phase": phase,
                 "manual_paused": self.manual_paused,
                 "active_modal": self.active_modal,
                 "work_remaining_sec": max(0, int(self.work_remaining_sec)),
                 "work_total_sec": int(self.work_total_sec),
+                "free_rest_remaining_sec": free_rem,
+                "free_rest_total_sec": int(self.free_rest_duration_sec),
+                "work_start_time": self.work_start_time_str,
                 "stretch_done": done_cnt,
                 "stretch_target": target_cnt,
                 "emergency_resets_used": int(day_rec["stretch"].get("emergency_resets_used", 0)),
@@ -355,6 +385,7 @@ class HealthScheduler:
                             )
 
             # 0.1 语音定时备忘轮询（每 5s 检查一次，即使锁屏/离键也能准点出声播报；全屏模态期间暂缓防打断语音，结束后宽限窗内立即补播）
+            memo_dispatched = False
             if (mono_now_poll - self._last_memo_poll_mono) >= 5.0 and self.active_modal is None:
                 self._last_memo_poll_mono = mono_now_poll
                 if os.path.exists(self.memo_repo.filepath):
@@ -365,16 +396,67 @@ class HealthScheduler:
                         due_memos = []
                     if due_memos:
                         self._cached_memos_sig = None
+                        memo_dispatched = True
                         self.ui_dispatcher("VOICE_MEMO_ALERT", {"memos": due_memos})
 
-            # 0.2 使用 try/finally 保证每整 35 分钟收件箱巡检在所有全屏模态判定之后收尾：
+            # 0.2 使用 try/finally 保证 25m 自由活动到期提醒与可选 35m 巡检均在休眠断层清理及全屏模态判定之后收尾：
             # - 若本 tick 触发了 MORNING / BEDTIME / STRETCH / NAP 等全屏模态，active_modal 已非 None，自动让路绝不叠窗掐麦；
-            # - 若处于锁屏/离席/手动暂停早期 return 且无全屏模态，finally 中仍准点轻喊在房内放松的主人。
+            # - 若本 tick 已播报备忘/午休/减压浮窗语音，则暂延至下 1s tick 再播 FREE_REST_DONE，杜绝同 tick 掐麦。
+            toast_voiced_this_tick = memo_dispatched
             try:
-                self._tick_body_locked(elapsed_sec, raw_mono_gap, now, locked, idle_sec)
+                body_voiced = self._tick_body_locked(elapsed_sec, raw_mono_gap, now, locked, idle_sec)
+                if body_voiced:
+                    toast_voiced_this_tick = True
             finally:
                 if self.active_modal is None:
-                    self._maybe_dispatch_inbox_digest_locked(now)
+                    free_done_fired = self._maybe_dispatch_free_rest_done_locked(now, defer_voice=toast_voiced_this_tick)
+                    if not free_done_fired:
+                        self._maybe_dispatch_inbox_digest_locked(now)
+
+    def _maybe_dispatch_free_rest_done_locked(self, now: datetime, defer_voice: bool = False) -> bool:
+        """单轨 25 分钟自由离屏活动到期检测（已过休眠清理与模态让路，绝不叠窗掐麦）。"""
+        if self._free_rest_until is None or now < self._free_rest_until:
+            return False
+        if defer_voice:
+            # 本 tick 已有其他浮窗语音播报，延迟 1 秒待下个 tick 再温和播报自由活动结束
+            return False
+        expired_overdue_sec = (now - self._free_rest_until).total_seconds()
+        self._free_rest_until = None
+        self.work_remaining_sec = float(self.work_total_sec)
+        self._pre_alert_sent_for_cycle = False
+        self._clear_away_tracking_locked()
+        # 隔夜或休眠跨越超 1 个整周期（> 50m）的陈旧自由期静默重置，绝不弹出昨日过期提醒
+        stale_cutoff = max(1800.0, float(self.free_rest_duration_sec + self.work_total_sec))
+        if expired_overdue_sec > stale_cutoff:
+            return False
+        if self._is_before_work_start_locked(now) or self._is_in_evening_or_night_locked(now):
+            return False
+        pending_cnt = 0
+        running_cnt = 0
+        top_titles = []
+        if os.path.exists(self.job_repo.filepath):
+            try:
+                grouped = self.job_repo.list_jobs(now=now)
+                pend = grouped.get("pending", [])
+                pending_cnt = len(pend)
+                running_cnt = len(grouped.get("running", []))
+                top_titles = [
+                    f"[{j.get('project', '')}] {j.get('title', '')}"
+                    for j in pend[:3]
+                ]
+            except Exception:
+                logging.debug("自由活动结束查询收件箱异常", exc_info=True)
+        self.ui_dispatcher(
+            "FREE_REST_DONE",
+            {
+                "work_minutes": max(1, int(round(self.work_total_sec / 60.0))),
+                "free_rest_minutes": max(1, int(round(self.free_rest_duration_sec / 60.0))),
+                "pending_count": pending_cnt,
+                "running_count": running_cnt,
+                "top_titles": top_titles,
+            },
+        )
+        return True
 
     def _maybe_dispatch_inbox_digest_locked(self, now: datetime) -> None:
         """🐘 驯象人每整 35 分钟收件箱批处理巡检（仅日间清醒窗、有待确认交付物才喊、无货彻底闭嘴）。"""
@@ -428,8 +510,9 @@ class HealthScheduler:
         now: datetime,
         locked: bool,
         idle_sec: float,
-    ) -> None:
-        """tick 主体推进（由 tick() 持锁调用，末尾由 finally 统一收口每整 35 分钟收件箱巡检）。"""
+    ) -> bool:
+        """tick 主体推进（返回本 tick 是否已派发语音浮窗，供 finally 中 FREE_REST_DONE 错峰让路）。"""
+        voiced_toast = False
         if True:
 
             # 0. 系统睡眠/现代待机（Modern Standby / S3）挂起断层检测
@@ -559,6 +642,7 @@ class HealthScheduler:
                 ):
                     self._nap_snooze_until = None
                     self.repo.mark_nap_prompted(logical_date)
+                    voiced_toast = True
                     self.ui_dispatcher(
                         "NAP_PROMPT",
                         {
@@ -665,7 +749,13 @@ class HealthScheduler:
                 or is_time_in_window(cur_time, pre_bed_dt.time(), bedtime_t)
             )
             if near_or_past_bedtime:
-                return
+                return voiced_toast
+
+            # 09:00 前静默不开启日间工作/带练节拍；25 分钟自由离屏期同样完全免打扰（含到期瞬间本 tick 交由 finally 统一处理）
+            if self._is_before_work_start_locked(now):
+                return voiced_toast
+            if self._free_rest_until is not None:
+                return voiced_toast
 
             # 联动 1：仅在真实佩戴头环（wearing_active=True）且触发热反应红灯熔断时接管灭火
             mono_now = self.mono_fn()
@@ -689,7 +779,7 @@ class HealthScheduler:
                     {
                         "modal_epoch": epoch,
                         "routine": COOLING_FIREFIGHT_ROUTINE,
-                        "duration_sec": self.stretch_duration_sec,
+                        "duration_sec": self.firefight_duration_sec,
                         "stretch_done": int(day_rec["stretch"].get("completed_count", 0)),
                         "stretch_target": int(day_rec["stretch"].get("target_count", 5)),
                         "target_bedtime": self.cfg["sleep"]["target_bedtime"],
@@ -723,6 +813,7 @@ class HealthScheduler:
             ):
                 self.repo.mark_bp_relief_notified(logical_date)
                 next_bp_routine = get_bp_relief_routine(self._bp_relief_cursor)
+                voiced_toast = True
                 self.ui_dispatcher(
                     "BP_RELIEF_PROMPT",
                     {
@@ -755,7 +846,8 @@ class HealthScheduler:
                         "STRETCH_PRE_ALERT",
                         {
                             "seconds_left": max(5, int(round(self.work_remaining_sec))),
-                            "routine_title": next_routine.get("title", "语音拉伸"),
+                            "routine_title": next_routine.get("title", "语音带练"),
+                            "stretch_minutes": max(1, int(round(self.stretch_duration_sec / 60.0))),
                             "snooze_minutes": max(1, int(round(self.stretch_snooze_sec / 60.0))),
                         },
                     )
@@ -794,6 +886,7 @@ class HealthScheduler:
                 else:
                     self._active_is_bp_relief = False
                     self._trigger_stretch_locked(day_rec)
+        return voiced_toast
 
     def invalidate_memo_cache(self) -> None:
         """供外部 UI / 托盘改动 voice_memos.json 后主动失效备忘计数缓存。"""
@@ -1047,6 +1140,7 @@ class HealthScheduler:
                 self._active_is_firefight = False
                 self._active_is_bp_relief = False
                 self._pending_bp_relief_resume = False
+                self._free_rest_until = None
                 self._clear_away_tracking_locked()
                 # 午休完成后满血重置下午久坐计时，绝不刚醒就被拉伸轰炸
                 self.work_remaining_sec = float(self.work_total_sec)
@@ -1079,6 +1173,7 @@ class HealthScheduler:
 
     def on_stretch_finished(self, completed: bool, routine_id: str) -> None:
         with self._lock:
+            is_firefight = False
             try:
                 now = self.clock_fn()
                 is_firefight = (routine_id == COOLING_FIREFIGHT_ROUTINE["id"]) or self._active_is_firefight
@@ -1109,10 +1204,59 @@ class HealthScheduler:
                 self._active_is_firefight = False
                 self._active_is_bp_relief = False
                 self._pending_bp_relief_resume = False
+                self._free_rest_until = None
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.work_total_sec)
+                if completed and (not is_firefight) and self.free_rest_duration_sec > 0:
+                    self._free_rest_until = self.clock_fn() + timedelta(seconds=self.free_rest_duration_sec)
                 self.active_modal = None
                 logging.info("拉伸轮次结束: completed=%s, routine=%s", completed, routine_id)
+
+    def _is_before_work_start_locked(self, now: datetime) -> bool:
+        """判断是否处于 06:00 ~ work_start_time(09:00) 的晨间静默窗（test_mode 下不拦截）。"""
+        if self.test_mode:
+            return False
+        curfew_end_t = parse_hhmm(self.cfg["sleep"].get("curfew_end", "06:00"), dt_time(6, 0))
+        work_start_t = parse_hhmm(self.work_start_time_str, dt_time(9, 0))
+        if work_start_t <= curfew_end_t:
+            return False
+        return is_time_in_window(now.time(), curfew_end_t, work_start_t)
+
+    def _is_in_evening_or_night_locked(self, now: datetime) -> bool:
+        """判断是否已进入晚间脱屏或夜间禁区（20:30 ~ 06:00）。"""
+        sleep_cfg = self.cfg["sleep"]
+        calm_t = parse_hhmm(sleep_cfg.get("calm_time", "20:30"), dt_time(20, 30))
+        curfew_end_t = parse_hhmm(sleep_cfg.get("curfew_end", "06:00"), dt_time(6, 0))
+        return is_time_in_window(now.time(), calm_t, curfew_end_t)
+
+    def extend_free_rest(self, minutes: Optional[int] = None) -> None:
+        """续杯一轮 25 分钟完全离屏自由活动（模态激活期间忽略，杜绝绕过模态隔离）。"""
+        with self._lock:
+            if self.active_modal is not None:
+                return
+            dur = (
+                max(60, int(minutes) * 60)
+                if minutes is not None
+                else max(0, int(self.free_rest_duration_sec))
+            )
+            if dur <= 0:
+                return
+            self._free_rest_until = self.clock_fn() + timedelta(seconds=dur)
+            self.work_remaining_sec = float(self.work_total_sec)
+            self._pre_alert_sent_for_cycle = False
+            self._clear_away_tracking_locked()
+            logging.info("已续杯自由离屏活动 %d 分钟", dur // 60)
+
+    def start_work_cycle_now(self) -> None:
+        """结束自由活动，立即开启新一轮 15 分钟工作计时（模态激活期间忽略）。"""
+        with self._lock:
+            if self.active_modal is not None:
+                return
+            self._free_rest_until = None
+            self.work_remaining_sec = float(self.work_total_sec)
+            self._pre_alert_sent_for_cycle = False
+            self._clear_away_tracking_locked()
+            logging.info("已开启新一轮 %.0f 分钟工作节拍", self.work_total_sec / 60.0)
 
     def on_stretch_pre_alert_snoozed(self) -> None:
         """仅处理 30 秒预告胶囊上的「推迟 5m」：严格不触碰其他活动模态（如 BEDTIME/NAP/MORNING）。"""
@@ -1143,6 +1287,7 @@ class HealthScheduler:
                 self._active_is_firefight = False
                 self._active_is_bp_relief = False
                 self._pending_bp_relief_resume = False
+                self._free_rest_until = None
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.stretch_snooze_sec)
                 # 若恰巧在 200ms 队列竞态窗口已入队 STRETCH_SESSION，递增 epoch 并清锁使滞后入队自动作废
@@ -1181,6 +1326,7 @@ class HealthScheduler:
                     self._pending_bp_relief_resume = True
                 self._active_is_firefight = False
                 self._active_is_bp_relief = False
+                self._free_rest_until = None
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.stretch_quick_snooze_sec)
                 self.active_modal = None
@@ -1215,6 +1361,7 @@ class HealthScheduler:
                 self._active_is_firefight = False
                 self._active_is_bp_relief = False
                 self._pending_bp_relief_resume = False
+                self._free_rest_until = None
                 self._clear_away_tracking_locked()
                 self.work_remaining_sec = float(self.work_total_sec)
                 self.active_modal = None
@@ -1233,6 +1380,7 @@ class HealthScheduler:
                 self._sleep_suppress_until = now + timedelta(minutes=3)
                 return bool(self.cfg["sleep"].get("auto_lock_screen", True))
             finally:
+                self._free_rest_until = None
                 self._clear_away_tracking_locked()
                 self.active_modal = None
 

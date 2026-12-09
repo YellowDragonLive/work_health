@@ -291,7 +291,7 @@ def test_firefight_cooldown_after_180s_finish_and_snooze(tmp_path):
         sched.tick(1.0)
         assert len(events) == 2
 
-        # 用户按 Esc 短暂放行 60s，在 45s 时不得无视放行强弹；通过预告胶囊推迟 5 分钟在 200s 时也不强弹
+        # 用户按 Esc 短暂放行 60s，在 45s 时不得无视放行强弹；通过预告胶囊推迟 2 分钟在 90s 时也不强弹
         sched.on_stretch_snoozed()
         mono_val[0] += 45.0
         _send_udp(port, {"v": 1, "state": "cooling_recovery", "strain": 80.0, "bucket_pct": 90.0})
@@ -299,7 +299,7 @@ def test_firefight_cooldown_after_180s_finish_and_snooze(tmp_path):
         assert len(events) == 2
 
         sched.on_stretch_pre_alert_snoozed()
-        mono_val[0] += 200.0
+        mono_val[0] += 90.0
         _send_udp(port, {"v": 1, "state": "cooling_recovery", "strain": 80.0, "bucket_pct": 90.0})
         sched.tick(1.0)
         assert len(events) == 2
@@ -433,7 +433,7 @@ def test_udp_9198_snooze_ack_and_status_query(tmp_path):
     assert live["ble_state"] == "connected"
     assert live["telemetry"]["end_strain"] == 28.0
     assert any(c.get("cmd") == "snooze" and c.get("minutes") == 1 for c in received_cmds)
-    assert any(c.get("cmd") == "snooze" and c.get("minutes") == 5 for c in received_cmds)
+    assert any(c.get("cmd") == "snooze" and c.get("minutes") == 2 for c in received_cmds)
     assert any(c.get("cmd") == "ack_break" for c in received_cmds)
     assert any(c.get("cmd") == "status" and c.get("minutes") == 15.0 for c in received_cmds)
 

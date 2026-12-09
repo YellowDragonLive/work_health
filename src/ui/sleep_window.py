@@ -18,6 +18,7 @@ from core.media import VoiceAnnouncer, pause_external_media
 from core.runtime import lock_workstation
 from ui.nap_window import (
     dismiss_active_bp_prompt,
+    dismiss_active_free_rest_toast,
     dismiss_active_nap_prompt,
     dismiss_active_pre_alert,
 )
@@ -256,6 +257,7 @@ class BedtimeFullscreenWindow:
         dismiss_active_pre_alert()
         dismiss_active_nap_prompt()
         dismiss_active_bp_prompt()
+        dismiss_active_free_rest_toast()
         pause_external_media()
 
         self.win = tk.Toplevel(self.parent)
@@ -555,6 +557,7 @@ class MorningCheckinDialog:
         dismiss_active_pre_alert()
         dismiss_active_nap_prompt()
         dismiss_active_bp_prompt()
+        dismiss_active_free_rest_toast()
 
         self.win = tk.Toplevel(self.parent)
         self.win.title("早安睡眠校准与 06:00 AI 一键派单")

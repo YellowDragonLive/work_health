@@ -14,6 +14,7 @@ from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
 from core.runtime import get_idle_seconds
 from ui.nap_window import (
     dismiss_active_bp_prompt,
+    dismiss_active_free_rest_toast,
     dismiss_active_nap_prompt,
     dismiss_active_pre_alert,
 )
@@ -90,6 +91,7 @@ class StretchSessionWindow:
         dismiss_active_pre_alert()
         dismiss_active_nap_prompt()
         dismiss_active_bp_prompt()
+        dismiss_active_free_rest_toast()
         pause_external_media()
         self._current_bgm_name = self.bgm.play_soft_chime() or ""
 
@@ -849,11 +851,11 @@ class StretchSessionWindow:
                 badge.configure(bg=C.BG_STEP_IDLE, text="✓ 已完成", fg=C.ACCENT)
                 detail_lbl.configure(bg=C.BG_STEP_IDLE)
             self.lbl_step_hint.configure(
-                text=f"✅ 检测到离键鼠拉伸（脱手 {pct}%），已自动点亮今日勋章！即将返回工作…",
+                text=f"✅ 检测到离键鼠带练（脱手 {pct}%），已自动点亮今日勋章！即将进入 25 分钟自由活动…",
                 fg=C.ACCENT_BRIGHT,
             )
             if not self._muted_this_round:
-                self.voice.speak("本轮拉伸完成，已自动为你点亮勋章，欢迎回到工作状态。")
+                self.voice.speak("本轮十分钟带练完成，已为你点亮勋章，现在进入二十五分钟自由活动时间，去好好放松吧。")
             self._timer_job = self.win.after(2200, lambda: self._finish_and_close(completed=True, preserve_voice=True))
         else:
             self.lbl_step_hint.configure(

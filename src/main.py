@@ -43,8 +43,10 @@ from ui.memo_window import (
 from ui.nap_window import (
     NapSessionWindow,
     dismiss_active_bp_prompt,
+    dismiss_active_free_rest_toast,
     dismiss_active_pre_alert,
     show_bp_relief_prompt_toast,
+    show_free_rest_done_toast,
     show_nap_prompt_toast,
     show_stretch_pre_alert_toast,
 )
@@ -126,8 +128,17 @@ class WorkHealthApp:
     def _format_tray_status(self, _item: Any = None) -> str:
         try:
             snap = self.scheduler.get_status_snapshot()
-            mins, secs = divmod(snap["work_remaining_sec"], 60)
-            prefix = "⏸️ 已暂停" if snap["manual_paused"] else f"🌿 距拉伸 {mins:02d}:{secs:02d}"
+            phase = snap.get("phase", "work")
+            if snap["manual_paused"]:
+                prefix = "⏸️ 已暂停"
+            elif phase == "free_rest":
+                fm, fs = divmod(int(snap.get("free_rest_remaining_sec", 0)), 60)
+                prefix = f"🛋️ 自由放松 {fm:02d}:{fs:02d}"
+            elif phase == "pre_work":
+                prefix = f"🌅 {snap.get('work_start_time', '09:00')} 开工"
+            else:
+                mins, secs = divmod(snap["work_remaining_sec"], 60)
+                prefix = f"🌿 本轮工作 {mins:02d}:{secs:02d}"
             eeg = snap.get("eeg", {})
             eeg_prefix = ""
             if eeg.get("wearing_active"):
@@ -360,7 +371,7 @@ class WorkHealthApp:
         """极简主菜单（9 项高频核心 + 1 个折叠高级设置子菜单），告别冗长托盘列表。"""
         settings_submenu = pystray.Menu(
             pystray.MenuItem(
-                "💓 立即做 3 分钟血管减压操",
+                "💓 立即做 10 分钟血管减压带练",
                 lambda _i, _m: self.scheduler.trigger_bp_relief_now(),
             ),
             pystray.MenuItem(
@@ -542,11 +553,26 @@ class WorkHealthApp:
         elif event_type == "STRETCH_PRE_ALERT":
             show_stretch_pre_alert_toast(
                 parent=self.tk_root,
-                seconds_left=int(payload.get("seconds_left", 30)),
-                routine_title=str(payload.get("routine_title", "语音拉伸")),
-                snooze_minutes=int(payload.get("snooze_minutes", 5)),
+                seconds_left=int(payload.get("seconds_left", 60)),
+                routine_title=str(payload.get("routine_title", "语音带练")),
+                snooze_minutes=int(payload.get("snooze_minutes", 2)),
                 on_start_now=self.scheduler.trigger_stretch_now,
                 on_snooze=self.scheduler.on_stretch_pre_alert_snoozed,
+                voice=self.voice,
+                stretch_minutes=int(payload.get("stretch_minutes", 10)),
+            )
+
+        elif event_type == "FREE_REST_DONE":
+            show_free_rest_done_toast(
+                parent=self.tk_root,
+                work_minutes=int(payload.get("work_minutes", 15)),
+                free_rest_minutes=int(payload.get("free_rest_minutes", 25)),
+                pending_count=int(payload.get("pending_count", 0)),
+                top_titles=list(payload.get("top_titles", [])),
+                voice=self.voice,
+                on_start_work=self.scheduler.start_work_cycle_now,
+                on_extend_free_rest=self.scheduler.extend_free_rest,
+                on_open_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
             )
 
         elif event_type == "NAP_PROMPT":
@@ -569,6 +595,7 @@ class WorkHealthApp:
             try:
                 dismiss_active_pre_alert()
                 dismiss_active_bp_prompt()
+                dismiss_active_free_rest_toast()
                 nap_win = NapSessionWindow(
                     parent=self.tk_root,
                     duration_sec=int(payload.get("duration_sec", 1200)),
@@ -696,6 +723,9 @@ class WorkHealthApp:
 
         elif event_type == "QUIT_APP":
             self._quitting = True
+            dismiss_active_free_rest_toast()
+            dismiss_active_pre_alert()
+            dismiss_active_bp_prompt()
             try:
                 self.tk_root.quit()
                 self.tk_root.destroy()
@@ -738,7 +768,7 @@ class WorkHealthApp:
             if "--autostart" not in sys.argv:
                 try:
                     icon.notify(
-                        "护血管降压 × 驯象人 35m 收件箱节拍 × 16:45 傍晚减压操 × 22:00 整觉守护",
+                        "09:00 单轨节拍（15m工作➔10m降压带练➔25m自由）× 22:00 整觉守护",
                         "Work Health 生理节律引擎已就绪",
                     )
                 except Exception:

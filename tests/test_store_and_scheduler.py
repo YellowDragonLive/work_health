@@ -19,12 +19,17 @@ def _make_repo(tmp_path) -> HabitRepository:
 def test_default_config_calibrated_schedule(tmp_path):
     repo = _make_repo(tmp_path)
     cfg = repo.load_config()
-    assert cfg["schema_version"] == 11
+    assert cfg["schema_version"] == 12
     assert "current_week" not in cfg
     assert cfg["nap"]["enabled"] is True
     assert cfg["nap"]["start_time"] == "12:45"
     assert cfg["nap"]["duration_minutes"] == 20
-    assert cfg["stretch"]["pre_alert_seconds"] == 30
+    assert cfg["stretch"]["work_start_time"] == "09:00"
+    assert cfg["stretch"]["work_minutes"] == 15
+    assert cfg["stretch"]["stretch_seconds"] == 600
+    assert cfg["stretch"]["free_rest_minutes"] == 25
+    assert cfg["stretch"]["pre_alert_seconds"] == 60
+    assert cfg["stretch"]["snooze_minutes"] == 2
     assert "bp_morning_time" not in cfg["stretch"]
     assert cfg["stretch"]["bp_relief_time"] == "16:45"
     assert "ai_prep_time" not in cfg["sleep"]
@@ -54,7 +59,7 @@ def test_v3_config_migrates_to_v4_sleep_schedule():
         },
     }
     merged = deep_merge_config(old_v3)
-    assert merged["schema_version"] == 11
+    assert merged["schema_version"] == 12
     assert "current_week" not in merged
     assert "ai_prep_time" not in merged["sleep"]
     assert merged["sleep"]["calm_time"] == "20:30"
@@ -106,7 +111,7 @@ def test_v10_config_and_legacy_habit_upgrade_to_v11_cleanly(tmp_path):
     )
     repo = HabitRepository(config_path=str(cfg_path), habit_path=str(hab_path))
     cfg = repo.load_config()
-    assert cfg["schema_version"] == 11
+    assert cfg["schema_version"] == 12
     assert cfg["audio"]["volume"] == 0.3
     assert "current_week" not in cfg
     assert "ai_prep_time" not in cfg["sleep"]
@@ -179,10 +184,10 @@ def test_scheduler_daytime_stretch_and_hiking_away_reset(tmp_path):
     )
 
     total = sched.work_total_sec
-    sched.tick(1200)
-    assert int(sched.work_remaining_sec) == total - 1200
+    sched.tick(400)
+    assert int(sched.work_remaining_sec) == total - 400
 
-    # 外出爬山离开电脑 20 分钟自动满血重置计时
+    # 外出运动离开电脑 20 分钟自动满血重置计时
     idle_val[0] = 1200.0
     sched.tick(5)
     assert int(sched.work_remaining_sec) == total
@@ -355,3 +360,79 @@ def test_dedicated_bp_relief_snooze_60s_resumes_bp_relief_not_regular_stretch(tm
     sched.tick(1.0)
     assert events[-1][0] == "BP_RELIEF_PROMPT"
     assert events[-1][1]["bp_relief_time"] == "16:45"
+
+
+def test_single_track_0900_work15_exercise10_freerest25_cycle(tmp_path):
+    """验证单轨生理节律：09:00 前静默 -> 15m 工作(14m预告) -> 10m 语音带练 -> 25m 自由活动 -> 到点报收件箱并支持续休。"""
+    from core.job_store import AgentJobRepository
+
+    repo = _make_repo(tmp_path)
+    job_repo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
+    events = []
+    cur_dt = [datetime(2026, 12, 10, 8, 30, 0)]
+    cur_locked = [False]
+
+    sched = HealthScheduler(
+        repository=repo,
+        ui_dispatcher=lambda et, pl: events.append((et, pl)),
+        test_mode=False,
+        clock_fn=lambda: cur_dt[0],
+        idle_fn=lambda: 0.0,
+        locked_fn=lambda: cur_locked[0],
+        eeg_listener=EegSentinelListener(enabled=False),
+        job_repository=job_repo,
+    )
+
+    assert sched.work_total_sec == 900
+    assert sched.stretch_duration_sec == 600
+    assert sched.free_rest_duration_sec == 1500
+    assert sched.pre_alert_sec == 60
+
+    # 1. 08:30（09:00 前）：pre_work 静默，不扣减工作倒计时、不弹任何带练提醒
+    snap_pre = sched.get_status_snapshot()
+    assert snap_pre["phase"] == "pre_work"
+    sched.tick(300.0)
+    assert sched.work_remaining_sec == 900.0
+    assert events == []
+
+    # 2. 09:00 正式开工 -> 工作 14 分钟（840s）弹出 60 秒预告胶囊 -> 第 15 分钟强制弹出 10 分钟带练窗
+    cur_dt[0] = datetime(2026, 12, 10, 9, 0, 0)
+    sched.tick(1.0)  # 消化跨时段墙钟跳变
+    assert sched.get_status_snapshot()["phase"] == "work"
+    sched.tick(845.0)
+    assert events[-1][0] == "STRETCH_PRE_ALERT"
+    assert events[-1][1]["stretch_minutes"] == 10
+
+    sched.tick(60.0)
+    assert events[-1][0] == "STRETCH_SESSION"
+    assert events[-1][1]["duration_sec"] == 600
+    routine_id = events[-1][1]["routine"]["id"]
+
+    # 3. 10 分钟带练完成 -> 自动切入 25 分钟完全离屏自由活动期（期间绝不扣工作计时、绝不弹窗）
+    cur_dt[0] = datetime(2026, 12, 10, 9, 25, 0)
+    sched.on_stretch_finished(True, routine_id)
+    snap_free = sched.get_status_snapshot()
+    assert snap_free["phase"] == "free_rest"
+    assert snap_free["free_rest_remaining_sec"] == 1500
+
+    # 自由活动期内即使坐在电脑前也不扣工作倒计时
+    cur_dt[0] = datetime(2026, 12, 10, 9, 35, 0)
+    sched.tick(1.0)
+    assert sched.work_remaining_sec == 900.0
+    assert [e for e in events if e[0] == "FREE_REST_DONE"] == []
+
+    # 4. 自由活动期间有一项 AI 交付物进收件箱，25 分钟到期（即使已锁屏）-> 温柔播报 FREE_REST_DONE 并带待批阅数
+    j = job_repo.register_job("demo", "验收台", power_policy="none", now=datetime(2026, 12, 10, 9, 40, 0))
+    job_repo.finish_job(j["id"], outcome="pass", summary="ok", now=datetime(2026, 12, 10, 9, 45, 0))
+    cur_locked[0] = True
+    cur_dt[0] = datetime(2026, 12, 10, 9, 50, 5)
+    sched.tick(1.0)
+    assert events[-1][0] == "FREE_REST_DONE"
+    assert events[-1][1]["pending_count"] == 1
+    assert events[-1][1]["work_minutes"] == 15
+    assert events[-1][1]["free_rest_minutes"] == 25
+
+    # 5. 支持一键续休 25 分钟
+    sched.extend_free_rest()
+    assert sched.get_status_snapshot()["phase"] == "free_rest"
+    assert sched.get_status_snapshot()["free_rest_remaining_sec"] == 1500
