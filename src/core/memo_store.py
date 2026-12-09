@@ -325,8 +325,9 @@ class VoiceMemoRepository:
         memo_id: str,
         minutes: int = 10,
         now: Optional[datetime] = None,
+        expected_created_at: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """将活跃/刚响过的备忘推迟 N 分钟后再响一次；已归档（done/expired）拒绝推迟。"""
+        """将活跃/刚响过的备忘推迟 N 分钟后再响一次；已归档（done/expired）或代际不匹配拒绝推迟。"""
         now_dt = _to_local_naive(now or datetime.now())
         mins = max(1, min(240, int(minutes)))
         target = (now_dt + timedelta(minutes=mins)).isoformat(timespec="seconds")
@@ -334,6 +335,8 @@ class VoiceMemoRepository:
             root = self._read_unlocked()
             for m in root.get("memos", []):
                 if isinstance(m, dict) and m.get("id") == memo_id:
+                    if expected_created_at and m.get("created_at") != expected_created_at:
+                        return None
                     if m.get("status") in ("done", "expired"):
                         return None
                     m["snooze_until"] = target
@@ -344,7 +347,12 @@ class VoiceMemoRepository:
                     return dict(m)
         return None
 
-    def mark_done(self, memo_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    def mark_done(
+        self,
+        memo_id: str,
+        now: Optional[datetime] = None,
+        expected_created_at: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """确认完成：单次备忘归档 done；每日重复备忘清除推迟并标记对应日期已响（明日照常）。"""
         now_dt = _to_local_naive(now or datetime.now())
         today_str = now_dt.strftime("%Y-%m-%d")
@@ -353,6 +361,8 @@ class VoiceMemoRepository:
             root = self._read_unlocked()
             for m in root.get("memos", []):
                 if isinstance(m, dict) and m.get("id") == memo_id:
+                    if expected_created_at and m.get("created_at") != expected_created_at:
+                        return None
                     m["snooze_until"] = None
                     if m.get("repeat") == "daily":
                         try:
@@ -383,3 +393,114 @@ class VoiceMemoRepository:
                 atomic_write_json(self.filepath, root)
                 return True
         return False
+
+    @staticmethod
+    def _effective_trigger_dt(memo: Dict[str, Any]) -> Optional[datetime]:
+        """返回备忘当前生效的下次触发时刻（优先 snooze_until，否则 trigger_at）。"""
+        snooze_dt = _parse_iso(memo.get("snooze_until"))
+        if snooze_dt is not None:
+            return snooze_dt
+        return _parse_iso(memo.get("trigger_at"))
+
+    def _is_singleton_active(
+        self, memo: Dict[str, Any], now_dt: datetime
+    ) -> Optional[datetime]:
+        if not isinstance(memo, dict):
+            return None
+        if not memo.get("enabled", True) or memo.get("status") != "pending":
+            return None
+        eff_dt = self._effective_trigger_dt(memo)
+        if eff_dt is None or eff_dt <= now_dt:
+            return None
+        return eff_dt
+
+    def arm_singleton_memo(
+        self,
+        memo_id: str,
+        title: str,
+        minutes: int = 10,
+        speak_text: str = "",
+        skip_if_active: bool = True,
+        now: Optional[datetime] = None,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """总台级全局单例倒计时闹钟（如 🐘 驯象人 10 分钟总沙漏）。
+
+        返回 (entry, newly_armed)：
+        - 若同 memo_id 已处于活跃 pending/未到期（含 snooze 中）且 skip_if_active=True，
+          则复用已有倒计时绝不重复叠加或无限续杯；
+        - 否则（不存在、已到期/已归档或显式强制重置）原子写入全新单次提醒。
+        """
+        clean_id = (memo_id or "").strip()
+        clean_title = (title or "").strip()
+        if not clean_id or not clean_title:
+            raise ValueError("memo_id 和 title 不能为空")
+        now_dt = _to_local_naive(now or datetime.now())
+        mins = max(1, min(60, int(minutes)))
+        extra = 1 if now_dt.second >= 30 else 0
+        target_dt = now_dt + timedelta(minutes=mins + extra)
+        target_str = target_dt.strftime("%Y-%m-%d %H:%M")
+        clean_speak = (speak_text or "").strip() or f"定时备忘提醒：{clean_title}"
+
+        with cross_process_lock(self.filepath):
+            root = self._read_unlocked()
+            memos = root.get("memos", [])
+            existing_idx = None
+            for idx, m in enumerate(memos):
+                if isinstance(m, dict) and m.get("id") == clean_id:
+                    existing_idx = idx
+                    break
+
+            if existing_idx is not None and skip_if_active:
+                ex = memos[existing_idx]
+                eff_dt = self._is_singleton_active(ex, now_dt)
+                if eff_dt is not None:
+                    res = dict(ex)
+                    res["effective_trigger_at"] = eff_dt.strftime("%Y-%m-%d %H:%M")
+                    return res, False
+
+            entry: Dict[str, Any] = {
+                "id": clean_id,
+                "title": clean_title,
+                "speak_text": clean_speak,
+                "repeat": "once",
+                "trigger_at": target_str,
+                "start_date": "",
+                "chime": True,
+                "enabled": True,
+                "status": "pending",
+                "snooze_until": None,
+                "last_fired_date": None,
+                "last_fired_at": None,
+                "created_at": now_dt.isoformat(timespec="seconds"),
+            }
+            if existing_idx is not None:
+                memos[existing_idx] = entry
+            else:
+                memos.append(entry)
+            self._prune_unlocked(root)
+            atomic_write_json(self.filepath, root)
+            res = dict(entry)
+            res["effective_trigger_at"] = target_str
+            return res, True
+
+    def get_memo(self, memo_id: str) -> Optional[Dict[str, Any]]:
+        with cross_process_lock(self.filepath):
+            root = self._read_unlocked()
+            for m in root.get("memos", []):
+                if isinstance(m, dict) and m.get("id") == memo_id:
+                    return dict(m)
+        return None
+
+    def get_active_singleton_memo(
+        self, memo_id: str, now: Optional[datetime] = None
+    ) -> Optional[Dict[str, Any]]:
+        """查询指定全局单例备忘是否仍处于活跃未到期状态（兼容 snooze_until）。"""
+        now_dt = _to_local_naive(now or datetime.now())
+        m = self.get_memo(memo_id)
+        if m is None:
+            return None
+        eff_dt = self._is_singleton_active(m, now_dt)
+        if eff_dt is None:
+            return None
+        m["effective_trigger_at"] = eff_dt.strftime("%Y-%m-%d %H:%M")
+        return m

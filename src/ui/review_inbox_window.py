@@ -5,9 +5,16 @@ import subprocess
 import tkinter as tk
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core.config import NIGHTWATCH_POWER_VOICE_SCRIPT, REVIEW_INBOX_VOICE_SCRIPT
+from core.config import (
+    NIGHTWATCH_POWER_VOICE_SCRIPT,
+    REVIEW_INBOX_VOICE_SCRIPT,
+    XUNXIANG_MASTER_MINUTES,
+    XUNXIANG_MASTER_TIMER_ID,
+    XUNXIANG_MASTER_VOICE_SCRIPT,
+)
 from core.job_store import AgentJobRepository
 from core.media import VoiceAnnouncer
+from core.memo_store import VoiceMemoRepository
 from ui.memo_window import play_gentle_chime_async
 from ui.nap_window import dismiss_active_bp_prompt, dismiss_active_nap_prompt
 from ui.theme import DayTheme as C, Fonts as F
@@ -111,17 +118,34 @@ def dismiss_active_power_toast() -> None:
             pass
 
 
+def refresh_active_inbox_if_open() -> None:
+    """若收件箱窗口正打开，则刷新其内容与总台 10m 沙漏状态。"""
+    if _active_inbox is not None and _active_inbox.is_alive():
+        _active_inbox._render()
+
+
 def open_review_inbox(
     parent: tk.Tk,
     job_repo: AgentJobRepository,
     on_changed: Optional[Callable[[], None]] = None,
+    memo_repo: Optional[VoiceMemoRepository] = None,
 ) -> "ReviewInboxWindow":
     """单例打开或置顶刷新「📥 Agent 待人类确认收件箱」。"""
     global _active_inbox
     if _active_inbox is not None and _active_inbox.is_alive():
+        _active_inbox.job_repo = job_repo
+        if on_changed is not None:
+            _active_inbox.on_changed = on_changed
+        if memo_repo is not None:
+            _active_inbox.memo_repo = memo_repo
         _active_inbox.refresh_and_focus()
         return _active_inbox
-    dlg = ReviewInboxWindow(parent=parent, job_repo=job_repo, on_changed=on_changed)
+    dlg = ReviewInboxWindow(
+        parent=parent,
+        job_repo=job_repo,
+        on_changed=on_changed,
+        memo_repo=memo_repo,
+    )
     _active_inbox = dlg
     dlg.show()
     return dlg
@@ -160,7 +184,7 @@ def show_review_inbox_toast(
     top_row.pack(fill=tk.X)
 
     header_text = (
-        f"🐘 {review_time} 驯象人巡检 · {pending_count} 项交付物等你 5m 批阅"
+        f"🐘 {review_time} 驯象人巡检 · {pending_count} 项交付物待批阅（总台{XUNXIANG_MASTER_MINUTES}m）"
         if is_digest
         else f"📥 {review_time} 黄金验收时刻 · {pending_count} 项 Agent 成果等你拍板"
     )
@@ -238,8 +262,8 @@ def show_review_inbox_toast(
     if is_digest:
         play_gentle_chime_async()
         digest_speech = (
-            f"工作确认节拍到了，收件箱里有 {pending_count} 项新交付物等你五分钟批阅，"
-            "点开就能直接看 HTML 验收台。"
+            f"工作确认节拍到了，收件箱里有 {pending_count} 项新交付物待批阅，"
+            f"点开收件箱将自动开启总台{XUNXIANG_MASTER_MINUTES}分钟批阅发包沙漏。"
         )
 
         def _speak_digest() -> None:
@@ -372,10 +396,12 @@ class ReviewInboxWindow:
         parent: tk.Tk,
         job_repo: AgentJobRepository,
         on_changed: Optional[Callable[[], None]] = None,
+        memo_repo: Optional[VoiceMemoRepository] = None,
     ):
         self.parent = parent
         self.job_repo = job_repo
         self.on_changed = on_changed
+        self.memo_repo = memo_repo
         self.win: Optional[tk.Toplevel] = None
         self.body_frame: Optional[tk.Frame] = None
         self.lbl_toast: Optional[tk.Label] = None
@@ -409,12 +435,15 @@ class ReviewInboxWindow:
         self._render()
 
     def _close(self) -> None:
+        global _active_inbox
         if self.win:
             try:
                 self.win.destroy()
             except tk.TclError:
                 pass
             self.win = None
+        if _active_inbox is self:
+            _active_inbox = None
 
     def _notify_changed(self) -> None:
         if self.on_changed is not None:
@@ -472,9 +501,42 @@ class ReviewInboxWindow:
             cursor="hand2",
         ).pack(side=tk.RIGHT)
 
+        if self.memo_repo is not None:
+            active_master = self._get_active_master_timer()
+            if active_master is not None:
+                trig_hhmm = str(
+                    active_master.get("effective_trigger_at")
+                    or active_master.get("trigger_at", "")
+                )[-5:]
+                tk.Button(
+                    hdr,
+                    text=f"⏳ 总台{XUNXIANG_MASTER_MINUTES}m至{trig_hhmm} · 点此批完去放松",
+                    command=self._cancel_master_timer,
+                    font=F.SMALL,
+                    fg="#1f1202",
+                    bg=C.AMBER,
+                    relief="flat",
+                    padx=10,
+                    pady=4,
+                    cursor="hand2",
+                ).pack(side=tk.RIGHT, padx=(0, 6))
+            else:
+                tk.Button(
+                    hdr,
+                    text=f"🐘 开启 {XUNXIANG_MASTER_MINUTES}m 总台沙漏",
+                    command=self._arm_master_timer,
+                    font=F.SMALL,
+                    fg=C.AMBER,
+                    bg=C.BG_CARD,
+                    relief="flat",
+                    padx=10,
+                    pady=4,
+                    cursor="hand2",
+                ).pack(side=tk.RIGHT, padx=(0, 6))
+
         self.lbl_toast = tk.Label(
             self.body_frame,
-            text="各项目 /nightwatch 守夜人开工登记、交卷归集于此；全部 running 清零且授权休息时由 Work Health 统一门禁休眠。",
+            text="总台统一执掌 10 分钟批阅/发包沙漏（各子仓 5 分钟快聊封单不乱挂重复闹钟）；夜班守夜人清零后统一门禁休眠。",
             font=F.SMALL,
             fg=C.FG_MUTED,
             bg=C.BG_ROOT,
@@ -575,6 +637,54 @@ class ReviewInboxWindow:
     def _toggle_quick_add(self) -> None:
         self._quick_add_open = not self._quick_add_open
         self._render()
+
+    def _get_active_master_timer(self) -> Optional[Dict[str, Any]]:
+        if self.memo_repo is None:
+            return None
+        return self.memo_repo.get_active_singleton_memo(XUNXIANG_MASTER_TIMER_ID)
+
+    def _arm_master_timer(self) -> None:
+        if self.memo_repo is None:
+            return
+        try:
+            entry, newly_armed = self.memo_repo.arm_singleton_memo(
+                memo_id=XUNXIANG_MASTER_TIMER_ID,
+                title=f"🐘 总台 {XUNXIANG_MASTER_MINUTES}m 批阅与发包收束",
+                minutes=XUNXIANG_MASTER_MINUTES,
+                speak_text=XUNXIANG_MASTER_VOICE_SCRIPT,
+                skip_if_active=True,
+            )
+        except Exception as exc:
+            if self.lbl_toast and self.lbl_toast.winfo_exists():
+                self.lbl_toast.configure(text=f"开启总台沙漏失败：{exc}", fg=C.DANGER)
+            return
+        self._render()
+        self._notify_changed()
+        if self.lbl_toast and self.lbl_toast.winfo_exists():
+            trig = entry.get("effective_trigger_at") or entry.get("trigger_at", "")
+            msg = (
+                f"🐘 总台 {XUNXIANG_MASTER_MINUTES} 分钟沙漏已启动（至 {trig}），各子仓请 5 分钟内聊完封单！"
+                if newly_armed
+                else f"⏳ 已同步接入进行中的总台 {XUNXIANG_MASTER_MINUTES}m 沙漏（至 {trig}，未重置延长时间）。"
+            )
+            self.lbl_toast.configure(text=msg, fg=C.AMBER)
+
+    def _cancel_master_timer(self) -> None:
+        if self.memo_repo is None:
+            return
+        try:
+            self.memo_repo.delete_memo(XUNXIANG_MASTER_TIMER_ID)
+        except Exception as exc:
+            if self.lbl_toast and self.lbl_toast.winfo_exists():
+                self.lbl_toast.configure(text=f"销账总台沙漏失败：{exc}", fg=C.DANGER)
+            return
+        self._render()
+        self._notify_changed()
+        if self.lbl_toast and self.lbl_toast.winfo_exists():
+            self.lbl_toast.configure(
+                text="🌿 本轮批阅发包总沙漏已销账，快离开电脑去放松吧！",
+                fg=C.ACCENT_BRIGHT,
+            )
 
     def _build_quick_add_bar(self, parent: tk.Frame) -> None:
         bar = tk.Frame(

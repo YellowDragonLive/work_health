@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from datetime import datetime, time as dt_time, timedelta
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from core.eeg_bridge import (
     EegSentinelListener,
@@ -155,9 +155,9 @@ class HealthScheduler:
         self._last_inbox_digest_slot: Optional[str] = None
         self._last_review_prompt_at: Optional[datetime] = None
         self._cached_job_counts: Dict[str, int] = {"running": 0, "pending": 0}
-        self._cached_jobs_mtime: float = -1.0
+        self._cached_jobs_sig: Optional[Tuple[int, int]] = None
         self._cached_memos_active: int = 0
-        self._cached_memos_mtime: float = -1.0
+        self._cached_memos_sig: Optional[Tuple[int, int]] = None
 
         today_str = get_logical_date_str(self.clock_fn(), self.cfg["sleep"]["curfew_end"])
         today_rec = self.repo.get_day_record(today_str, self.cfg)
@@ -367,7 +367,7 @@ class HealthScheduler:
                         logging.error("轮询语音定时备忘异常", exc_info=True)
                         due_memos = []
                     if due_memos:
-                        self._cached_memos_mtime = -1.0
+                        self._cached_memos_sig = None
                         self.ui_dispatcher("VOICE_MEMO_ALERT", {"memos": due_memos})
 
             # 0.2 使用 try/finally 保证每整 35 分钟收件箱巡检在所有全屏模态判定之后收尾：
@@ -868,40 +868,43 @@ class HealthScheduler:
                     self._active_is_bp_relief = False
                     self._trigger_stretch_locked(day_rec)
 
+    def invalidate_memo_cache(self) -> None:
+        """供外部 UI / 托盘改动 voice_memos.json 后主动失效备忘计数缓存。"""
+        with self._lock:
+            self._cached_memos_sig = None
+
     def _get_job_counts_cached_locked(self, now: datetime) -> Dict[str, int]:
-        """基于文件 mtime 的 O(1) 工单计数缓存，避免托盘菜单与 3s 看板刷新频繁跨进程锁读盘。"""
+        """基于 (mtime_ns, size) 签名的 O(1) 工单计数缓存，避免托盘菜单与 3s 看板刷新频繁跨进程锁读盘。"""
         fpath = self.job_repo.filepath
-        if not os.path.exists(fpath):
-            self._cached_jobs_mtime = -1.0
+        try:
+            st = os.stat(fpath)
+            sig: Optional[Tuple[int, int]] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._cached_jobs_sig = None
             self._cached_job_counts = {"running": 0, "pending": 0}
             return dict(self._cached_job_counts)
-        try:
-            mt = os.path.getmtime(fpath)
-        except OSError:
-            return dict(self._cached_job_counts)
-        if mt != self._cached_jobs_mtime:
+        if sig != self._cached_jobs_sig:
             try:
                 self._cached_job_counts = self.job_repo.get_counts(now=now)
-                self._cached_jobs_mtime = mt
+                self._cached_jobs_sig = sig
             except Exception:
                 logging.debug("读取工单计数异常，沿用缓存", exc_info=True)
         return dict(self._cached_job_counts)
 
     def _get_memo_count_cached_locked(self) -> int:
-        """基于文件 mtime 的 O(1) 语音备忘计数缓存，避免托盘与看板高频跨进程读盘。"""
+        """基于 (mtime_ns, size) 签名的 O(1) 语音备忘计数缓存，避免托盘与看板高频跨进程读盘。"""
         fpath = self.memo_repo.filepath
-        if not os.path.exists(fpath):
-            self._cached_memos_mtime = -1.0
+        try:
+            st = os.stat(fpath)
+            sig: Optional[Tuple[int, int]] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._cached_memos_sig = None
             self._cached_memos_active = 0
             return 0
-        try:
-            mt = os.path.getmtime(fpath)
-        except OSError:
-            return self._cached_memos_active
-        if mt != self._cached_memos_mtime:
+        if sig != self._cached_memos_sig:
             try:
                 self._cached_memos_active = self.memo_repo.get_active_count()
-                self._cached_memos_mtime = mt
+                self._cached_memos_sig = sig
             except Exception:
                 logging.debug("读取语音备忘计数异常，沿用缓存", exc_info=True)
         return self._cached_memos_active

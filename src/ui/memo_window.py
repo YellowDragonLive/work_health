@@ -222,13 +222,17 @@ def show_voice_memo_toast(
             anchor="w",
         ).pack(fill=tk.X, pady=(0, 6))
 
-    memo_ids = [str(m.get("id", "")) for m in merged if m.get("id")]
+    memo_targets = [
+        (str(m.get("id", "")), str(m.get("created_at") or ""))
+        for m in merged
+        if m.get("id")
+    ]
 
     def _do_done() -> None:
         _cancel_toast_speak_job(win)
-        for mid in memo_ids:
+        for mid, cid in memo_targets:
             try:
-                memo_repo.mark_done(mid)
+                memo_repo.mark_done(mid, expected_created_at=cid or None)
             except Exception:
                 logging.error("标记备忘完成失败: %s", mid, exc_info=True)
         dismiss_active_memo_toast()
@@ -237,13 +241,16 @@ def show_voice_memo_toast(
 
     def _do_snooze() -> None:
         _cancel_toast_speak_job(win)
-        for mid in memo_ids:
+        snoozed_any = False
+        for mid, cid in memo_targets:
             try:
-                memo_repo.snooze_memo(mid, minutes=10)
+                if memo_repo.snooze_memo(mid, minutes=10, expected_created_at=cid or None) is not None:
+                    snoozed_any = True
             except Exception:
                 logging.error("推迟备忘失败: %s", mid, exc_info=True)
         dismiss_active_memo_toast()
-        voice.speak("好的，已为您推迟十分钟后再提醒。")
+        if snoozed_any:
+            voice.speak("好的，已为您推迟十分钟后再提醒。")
         if on_changed is not None:
             on_changed()
 

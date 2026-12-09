@@ -109,6 +109,13 @@ NIGHTWATCH_POWER_VOICE_SCRIPT = (
     "全部守夜人任务已安全交卷并备齐审核材料。若你当前不在电脑前，系统将在倒计时结束后自动休息。"
 )
 
+XUNXIANG_MASTER_TIMER_ID = "memo_xunxiang_master_10m"
+XUNXIANG_MASTER_MINUTES = 10
+XUNXIANG_MASTER_VOICE_SCRIPT = (
+    "本轮十分钟批阅与讨论时间到了。就只做目前阶段已经明确的内容吧，先封单让各项目 AI 干活去，你先离屏放松。"
+    "下一轮等看到初步成果，或者放松时找到新灵感再来讨论。"
+)
+
 DEFAULT_CONFIG = {
     "schema_version": 10,
     "current_week": 1,

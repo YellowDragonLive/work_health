@@ -6,17 +6,25 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 
+from datetime import datetime
 import logging
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from typing import Any, Dict, Optional
 
 import pystray
 from PIL import Image, ImageDraw
 
-from core.config import ASSETS_DIR, HEAVY_SCAN_VOICE_SCRIPT
+from core.config import (
+    ASSETS_DIR,
+    HEAVY_SCAN_VOICE_SCRIPT,
+    XUNXIANG_MASTER_MINUTES,
+    XUNXIANG_MASTER_TIMER_ID,
+    XUNXIANG_MASTER_VOICE_SCRIPT,
+)
 from core.media import BgmPlayer, VoiceAnnouncer
 from core.meditation_player import MeditationBlindBoxPlayer
 from core.runtime import (
@@ -42,6 +50,7 @@ from ui.nap_window import (
 )
 from ui.review_inbox_window import (
     open_review_inbox,
+    refresh_active_inbox_if_open,
     show_power_countdown_toast,
     show_review_inbox_toast,
 )
@@ -71,6 +80,11 @@ class WorkHealthApp:
         self.tk_root: Optional[tk.Tk] = None
         self.tray_icon: Optional[pystray.Icon] = None
         self._quitting: bool = False
+        self._master_timer_lock = threading.Lock()
+        self._master_timer_cache_sig: Optional[tuple] = None
+        self._master_timer_cached_memo: Optional[Dict[str, Any]] = None
+        self._last_tray_sync_mono: float = 0.0
+        self._last_tray_sync_sig: Optional[tuple] = None
 
         voice_cfg = self.cfg.get("voice", {})
         self.voice = VoiceAnnouncer(
@@ -153,6 +167,139 @@ class WorkHealthApp:
         except Exception:
             return "📥 待人类确认收件箱"
 
+    def _invalidate_master_timer_cache(self) -> None:
+        with self._master_timer_lock:
+            self._master_timer_cache_sig = None
+            self._master_timer_cached_memo = None
+        self.scheduler.invalidate_memo_cache()
+
+    def _refresh_tray_menu(self) -> None:
+        """显式通知 Windows pystray 重建托盘菜单句柄，防止外部 CLI / 收件箱改态后右键菜单陈旧误操作。"""
+        if self._quitting or self.tray_icon is None:
+            return
+        try:
+            self.tray_icon.update_menu()
+        except Exception:
+            logging.debug("刷新托盘菜单失败", exc_info=True)
+
+    def _sync_memo_state_changed_on_main(self) -> None:
+        """主线程统一同步：失效缓存 + 刷新托盘菜单 + 刷新收件箱与看板。"""
+        self._invalidate_master_timer_cache()
+        self._refresh_tray_menu()
+        refresh_active_inbox_if_open()
+        refresh_active_dashboard_if_open()
+
+    def _poll_external_tray_sync(self) -> None:
+        """每 2s 极轻量检测外部 CLI 改动或倒计时自然到期，实时刷新 Windows 托盘菜单与已打开收件箱。"""
+        now_mono = time.monotonic()
+        if (now_mono - self._last_tray_sync_mono) < 2.0:
+            return
+        self._last_tray_sync_mono = now_mono
+
+        def _stat_sig(fpath: str) -> Optional[tuple]:
+            try:
+                st = os.stat(fpath)
+                return (st.st_mtime_ns, st.st_size)
+            except OSError:
+                return None
+
+        memo_sig = _stat_sig(self.scheduler.memo_repo.filepath)
+        job_sig = _stat_sig(self.scheduler.job_repo.filepath)
+        active = self._get_active_xunxiang_master_timer()
+        master_state = (
+            active is not None,
+            str(active.get("effective_trigger_at") or active.get("trigger_at", ""))[-5:] if active else "",
+        )
+        cur_sig = (memo_sig, job_sig, master_state)
+        if self._last_tray_sync_sig is None:
+            self._last_tray_sync_sig = cur_sig
+            return
+        if cur_sig != self._last_tray_sync_sig:
+            prev_memo_sig, prev_job_sig, prev_master = self._last_tray_sync_sig
+            self._last_tray_sync_sig = cur_sig
+            if memo_sig != prev_memo_sig:
+                self.scheduler.invalidate_memo_cache()
+            self._refresh_tray_menu()
+            if memo_sig != prev_memo_sig or job_sig != prev_job_sig or master_state != prev_master:
+                refresh_active_inbox_if_open()
+
+    def _get_active_xunxiang_master_timer(self) -> Optional[Dict[str, Any]]:
+        """带 (mtime_ns, size) 文件签名缓存的轻量查活，避免托盘菜单重建与 2s 心跳高频持文件锁。"""
+        memo_path = self.scheduler.memo_repo.filepath
+        try:
+            st = os.stat(memo_path)
+            sig: Optional[tuple] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+
+        with self._master_timer_lock:
+            if sig is None:
+                self._master_timer_cache_sig = None
+                self._master_timer_cached_memo = None
+                return None
+            if sig != self._master_timer_cache_sig:
+                try:
+                    self._master_timer_cached_memo = self.scheduler.memo_repo.get_memo(
+                        XUNXIANG_MASTER_TIMER_ID
+                    )
+                except Exception:
+                    return None
+                self._master_timer_cache_sig = sig
+            memo = dict(self._master_timer_cached_memo) if self._master_timer_cached_memo else None
+
+        if memo is None:
+            return None
+        eff_dt = self.scheduler.memo_repo._is_singleton_active(memo, datetime.now())
+        if eff_dt is None:
+            return None
+        memo["effective_trigger_at"] = eff_dt.strftime("%Y-%m-%d %H:%M")
+        return memo
+
+    def _is_xunxiang_master_timer_active(self) -> bool:
+        try:
+            return self._get_active_xunxiang_master_timer() is not None
+        except Exception:
+            return False
+
+    def _arm_xunxiang_master_timer(self, skip_if_active: bool = True) -> bool:
+        try:
+            self.scheduler.memo_repo.arm_singleton_memo(
+                memo_id=XUNXIANG_MASTER_TIMER_ID,
+                title=f"🐘 总台 {XUNXIANG_MASTER_MINUTES}m 批阅与发包收束",
+                minutes=XUNXIANG_MASTER_MINUTES,
+                speak_text=XUNXIANG_MASTER_VOICE_SCRIPT,
+                skip_if_active=skip_if_active,
+            )
+            self._invalidate_master_timer_cache()
+            self._refresh_tray_menu()
+            return True
+        except Exception:
+            logging.error("启动总台 10m 驯象人沙漏失败", exc_info=True)
+            return False
+
+    def _toggle_xunxiang_master_timer(self, _icon: Any = None, _item: Any = None) -> None:
+        if self._is_xunxiang_master_timer_active():
+            try:
+                deleted = self.scheduler.memo_repo.delete_memo(XUNXIANG_MASTER_TIMER_ID)
+            except Exception:
+                logging.error("销账总台 10m 驯象人沙漏失败", exc_info=True)
+                return
+            self._invalidate_master_timer_cache()
+            self.enqueue_ui_event("REFRESH_INBOX", {})
+            if deleted:
+                self.voice.speak("总台十分钟批阅沙漏已销账，去放松吧。")
+        else:
+            if self._arm_xunxiang_master_timer(skip_if_active=False):
+                self.enqueue_ui_event("REFRESH_INBOX", {})
+                self.voice.speak("总台十分钟批阅与发包沙漏已开启，各子仓请五分钟内聊完封单。")
+
+    def _format_xunxiang_timer_label(self, _item: Any = None) -> str:
+        active = self._get_active_xunxiang_master_timer()
+        if active is not None:
+            hhmm = str(active.get("effective_trigger_at") or active.get("trigger_at", ""))[-5:]
+            return f"⏳ 结束总台 {XUNXIANG_MASTER_MINUTES}m 批阅沙漏 (至 {hhmm})"
+        return f"🐘 开启总台 {XUNXIANG_MASTER_MINUTES}m 批阅发包沙漏"
+
     def _format_memo_menu_label(self, _item: Any = None) -> str:
         try:
             snap = self.scheduler.get_status_snapshot()
@@ -232,6 +379,11 @@ class WorkHealthApp:
                 lambda _i, _m: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
             ),
             pystray.MenuItem(
+                self._format_xunxiang_timer_label,
+                self._toggle_xunxiang_master_timer,
+                checked=lambda _item: self._is_xunxiang_master_timer_active(),
+            ),
+            pystray.MenuItem(
                 self._format_memo_menu_label,
                 lambda _i, _m: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
             ),
@@ -291,6 +443,10 @@ class WorkHealthApp:
             logging.error("处理主线程 GUI 事件异常", exc_info=True)
         if not self._quitting and self.tk_root is not None:
             try:
+                self._poll_external_tray_sync()
+            except Exception:
+                logging.debug("轮询外部托盘菜单同步异常", exc_info=True)
+            try:
                 if self.tk_root.winfo_exists():
                     self.tk_root.after(200, self._process_gui_queue)
             except tk.TclError:
@@ -320,16 +476,17 @@ class WorkHealthApp:
                 parent=self.tk_root,
                 memo_repo=self.scheduler.memo_repo,
                 voice=self.voice,
-                on_changed=refresh_active_dashboard_if_open,
+                on_changed=self._sync_memo_state_changed_on_main,
             )
 
         elif event_type == "VOICE_MEMO_ALERT":
+            self._sync_memo_state_changed_on_main()
             show_voice_memo_toast(
                 parent=self.tk_root,
                 memos=list(payload.get("memos", [])),
                 voice=self.voice,
                 memo_repo=self.scheduler.memo_repo,
-                on_changed=refresh_active_dashboard_if_open,
+                on_changed=self._sync_memo_state_changed_on_main,
                 on_open_manager=lambda: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
             )
 
@@ -337,27 +494,39 @@ class WorkHealthApp:
             open_review_inbox(
                 parent=self.tk_root,
                 job_repo=self.scheduler.job_repo,
-                on_changed=refresh_active_dashboard_if_open,
+                on_changed=self._sync_memo_state_changed_on_main,
+                memo_repo=self.scheduler.memo_repo,
             )
 
+        elif event_type == "REFRESH_INBOX":
+            self._sync_memo_state_changed_on_main()
+
         elif event_type == "REVIEW_INBOX_PROMPT":
+            def _open_morning_inbox() -> None:
+                self._arm_xunxiang_master_timer(skip_if_active=True)
+                self.enqueue_ui_event("OPEN_REVIEW_INBOX", {})
+
             show_review_inbox_toast(
                 parent=self.tk_root,
                 review_time=str(payload.get("review_time", "09:30")),
                 pending_count=int(payload.get("pending_count", 0)),
                 top_titles=list(payload.get("top_titles", [])),
                 voice=self.voice,
-                on_open_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+                on_open_inbox=_open_morning_inbox,
             )
 
         elif event_type == "INBOX_DIGEST_PROMPT":
+            def _open_inbox_with_master_timer() -> None:
+                self._arm_xunxiang_master_timer(skip_if_active=True)
+                self.enqueue_ui_event("OPEN_REVIEW_INBOX", {})
+
             show_review_inbox_toast(
                 parent=self.tk_root,
                 review_time=str(payload.get("review_time", "")),
                 pending_count=int(payload.get("pending_count", 0)),
                 top_titles=list(payload.get("top_titles", [])),
                 voice=self.voice,
-                on_open_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+                on_open_inbox=_open_inbox_with_master_timer,
                 is_digest=True,
                 interval_minutes=int(payload.get("interval_minutes", 35)),
             )
