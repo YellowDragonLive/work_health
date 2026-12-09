@@ -214,6 +214,68 @@ class AgentJobRepository:
             atomic_write_json(self.filepath, root)
             return dict(target)
 
+    def park_job(self, job_id: str, reason: str = "", now: Optional[datetime] = None) -> bool:
+        """将待确认工单暂存搁置（parked）：不计入 pending、彻底退出每 35m 巡检提醒，且永不被历史裁剪误删。
+
+        电源栅栏安全不变量：若待暂存工单本身携带未消费的阻断语义（stale_timeout / blocked / power_policy=="none"），
+        则在同一把锁内同步将同批未消费的已完结兄弟单置为 power_handled=True，防止抽走阻断毒丸后意外触发兄弟单休眠。
+        """
+        now_dt = now or datetime.now()
+        with cross_process_lock(self.filepath):
+            root = self._read_unlocked()
+            self._sweep_stale_running_unlocked(root, now_dt)
+            jobs = root.get("jobs", [])
+            target = None
+            for job in jobs:
+                if isinstance(job, dict) and job.get("id") == job_id:
+                    target = job
+                    break
+            if target is None or target.get("status") not in ("pending_review", "stale_timeout", "parked"):
+                return False
+
+            is_blocker = (
+                not target.get("power_handled", False)
+                and (
+                    target.get("status") == "stale_timeout"
+                    or target.get("outcome") == "blocked"
+                    or target.get("power_policy", "none") == "none"
+                )
+            )
+            target["status"] = "parked"
+            target["parked_at"] = now_dt.isoformat(timespec="seconds")
+            target["park_reason"] = (reason or "暂存搁置").strip()
+            target["power_handled"] = True
+
+            if is_blocker:
+                for sibling in jobs:
+                    if (
+                        isinstance(sibling, dict)
+                        and sibling is not target
+                        and not sibling.get("power_handled", False)
+                        and sibling.get("status") in ("pending_review", "resolved", "stale_timeout")
+                    ):
+                        sibling["power_handled"] = True
+
+            atomic_write_json(self.filepath, root)
+            return True
+
+    def unpark_job(self, job_id: str, now: Optional[datetime] = None) -> bool:
+        """将暂存搁置工单移回待审核队列（pending_review），绝不重新触发旧电源策略。"""
+        _ = now
+        with cross_process_lock(self.filepath):
+            root = self._read_unlocked()
+            for job in root["jobs"]:
+                if isinstance(job, dict) and job.get("id") == job_id:
+                    if job.get("status") != "parked":
+                        return False
+                    job["status"] = "pending_review"
+                    job["parked_at"] = None
+                    job["park_reason"] = ""
+                    job["power_handled"] = True
+                    atomic_write_json(self.filepath, root)
+                    return True
+            return False
+
     def resolve_job(self, job_id: str, now: Optional[datetime] = None) -> bool:
         """主人审完实物拍板后一键销账归档（resolved）。"""
         now_dt = now or datetime.now()
@@ -254,16 +316,19 @@ class AgentJobRepository:
 
         running = [j for j in jobs if j.get("status") == "running"]
         pending = [j for j in jobs if j.get("status") in ("pending_review", "stale_timeout")]
+        parked = [j for j in jobs if j.get("status") == "parked"]
         resolved = [j for j in jobs if j.get("status") in ("resolved", "canceled")][-15:]
         pending.reverse()
+        parked.reverse()
         resolved.reverse()
-        return {"running": running, "pending": pending, "resolved": resolved}
+        return {"running": running, "pending": pending, "parked": parked, "resolved": resolved}
 
     def get_counts(self, now: Optional[datetime] = None) -> Dict[str, int]:
         grouped = self.list_jobs(now=now)
         return {
             "running": len(grouped["running"]),
             "pending": len(grouped["pending"]),
+            "parked": len(grouped["parked"]),
         }
 
     def consume_ready_power_action(self, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:

@@ -452,15 +452,17 @@ class ReviewInboxWindow:
         grouped = self.job_repo.list_jobs()
         running = grouped["running"]
         pending = grouped["pending"]
+        parked = grouped.get("parked", [])
         resolved = grouped["resolved"]
 
         # 顶栏
         hdr = tk.Frame(self.body_frame, bg=C.BG_ROOT)
         hdr.pack(fill=tk.X, pady=(0, 10))
 
+        parked_part = f"   ·   🧊 暂存 ({len(parked)})" if parked else ""
         tk.Label(
             hdr,
-            text=f"📥 待人类确认 ({len(pending)})   ·   🦉 运行中 ({len(running)})",
+            text=f"📥 待人类确认 ({len(pending)}){parked_part}   ·   🦉 运行中 ({len(running)})",
             font=F.H2,
             fg=C.ACCENT_BRIGHT if pending else C.FG_MAIN,
             bg=C.BG_ROOT,
@@ -603,7 +605,19 @@ class ReviewInboxWindow:
             for job in pending:
                 self._build_pending_card(scroll_inner, job)
 
-        # 3. 近期已销账历史（最多 5 条）
+        # 3. 暂存搁置区（有才展示：待时机成熟再批，绝不参与每整 35m 提醒）
+        if parked:
+            tk.Label(
+                scroll_inner,
+                text=f"🧊 暂存搁置 ({len(parked)} 项 · 静音不提醒，随时可看实物或移回待批)",
+                font=F.H3,
+                fg=C.FG_SUB,
+                bg=C.BG_ROOT,
+            ).pack(anchor="w", pady=(14, 6))
+            for job in parked:
+                self._build_parked_card(scroll_inner, job)
+
+        # 4. 近期已销账历史（最多 5 条）
         if resolved:
             tk.Label(
                 scroll_inner,
@@ -825,21 +839,7 @@ class ReviewInboxWindow:
         btn_row = tk.Frame(card, bg=C.BG_CARD)
         btn_row.pack(fill=tk.X, pady=(8, 0))
 
-        if art:
-            disp_name = os.path.basename(os.path.normpath(art)) or art
-            tk.Button(
-                btn_row,
-                text=f"📂 打开实物/战报 ({disp_name})",
-                command=lambda p=art: self._open_artifact(p),
-                font=F.SMALL,
-                fg="#041c13",
-                bg=C.CYAN,
-                relief="flat",
-                padx=12,
-                pady=4,
-                cursor="hand2",
-            ).pack(side=tk.LEFT, padx=(0, 8))
-
+        # 先 pack 右侧核心操作按钮，防止长文件名把暂存/销账按钮挤出窄窗可视区
         tk.Button(
             btn_row,
             text="✅ 已确认销账",
@@ -852,6 +852,152 @@ class ReviewInboxWindow:
             pady=4,
             cursor="hand2",
         ).pack(side=tk.RIGHT)
+
+        tk.Button(
+            btn_row,
+            text="🔧 待打磨",
+            command=lambda jid=str(job.get("id", "")): self._park_job(jid, "还有细节待打磨"),
+            font=F.SMALL,
+            fg=C.FG_SUB,
+            bg=C.BG_STEP_IDLE,
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side=tk.RIGHT, padx=(0, 6))
+
+        tk.Button(
+            btn_row,
+            text="🌐 等网络",
+            command=lambda jid=str(job.get("id", "")): self._park_job(jid, "网络环境待恢复"),
+            font=F.SMALL,
+            fg=C.FG_SUB,
+            bg=C.BG_STEP_IDLE,
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side=tk.RIGHT, padx=(0, 6))
+
+        if art:
+            disp_name = os.path.basename(os.path.normpath(art)) or art
+            if len(disp_name) > 22:
+                disp_name = disp_name[:20] + "…"
+            tk.Button(
+                btn_row,
+                text=f"📂 打开实物 ({disp_name})",
+                command=lambda p=art: self._open_artifact(p),
+                font=F.SMALL,
+                fg="#041c13",
+                bg=C.CYAN,
+                relief="flat",
+                padx=12,
+                pady=4,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 8))
+
+    def _build_parked_card(self, parent: tk.Frame, job: Dict[str, Any]) -> None:
+        card = tk.Frame(
+            parent,
+            bg=C.BG_STEP_IDLE,
+            highlightbackground=C.BORDER,
+            highlightthickness=1,
+            padx=14,
+            pady=10,
+        )
+        card.pack(fill=tk.X, pady=(0, 6))
+
+        top = tk.Frame(card, bg=C.BG_STEP_IDLE)
+        top.pack(fill=tk.X)
+
+        pts = str(job.get("parked_at") or job.get("finished_at") or "")[5:16]
+        tk.Label(
+            top,
+            text=pts,
+            font=F.SMALL,
+            fg=C.FG_MUTED,
+            bg=C.BG_STEP_IDLE,
+        ).pack(side=tk.RIGHT)
+
+        reason = str(job.get("park_reason") or "暂存搁置").strip()
+        if len(reason) > 14:
+            reason = reason[:13] + "…"
+        tk.Label(
+            top,
+            text=f" 🧊 {reason} ",
+            font=F.SMALL,
+            fg=C.FG_MAIN,
+            bg=C.BG_CARD,
+            padx=6,
+            pady=1,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        tk.Label(
+            top,
+            text=f"[{job.get('project', '')}] {job.get('title', '')}",
+            font=F.BODY,
+            fg=C.FG_SUB,
+            bg=C.BG_STEP_IDLE,
+        ).pack(side=tk.LEFT)
+
+        summary = str(job.get("summary") or "").strip()
+        if summary:
+            tk.Label(
+                card,
+                text=summary,
+                font=F.SMALL,
+                fg=C.FG_MUTED,
+                bg=C.BG_STEP_IDLE,
+                wraplength=730,
+                justify="left",
+            ).pack(anchor="w", pady=(5, 0))
+
+        art = str(job.get("artifact_path") or "").strip()
+        btn_row = tk.Frame(card, bg=C.BG_STEP_IDLE)
+        btn_row.pack(fill=tk.X, pady=(7, 0))
+
+        tk.Button(
+            btn_row,
+            text="✅ 已确认销账",
+            command=lambda jid=str(job.get("id", "")): self._resolve_job(jid),
+            font=F.SMALL,
+            fg="#041c13",
+            bg=C.ACCENT,
+            relief="flat",
+            padx=10,
+            pady=3,
+            cursor="hand2",
+        ).pack(side=tk.RIGHT)
+
+        tk.Button(
+            btn_row,
+            text="↩️ 移回待批",
+            command=lambda jid=str(job.get("id", "")): self._unpark_job(jid),
+            font=F.SMALL,
+            fg=C.CYAN,
+            bg=C.BG_CARD,
+            relief="flat",
+            padx=10,
+            pady=3,
+            cursor="hand2",
+        ).pack(side=tk.RIGHT, padx=(0, 6))
+
+        if art:
+            disp_name = os.path.basename(os.path.normpath(art)) or art
+            if len(disp_name) > 22:
+                disp_name = disp_name[:20] + "…"
+            tk.Button(
+                btn_row,
+                text=f"📂 打开实物 ({disp_name})",
+                command=lambda p=art: self._open_artifact(p),
+                font=F.SMALL,
+                fg=C.CYAN,
+                bg=C.BG_CARD,
+                relief="flat",
+                padx=10,
+                pady=3,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 8))
 
     def _open_artifact(self, path: str) -> None:
         action, target = classify_artifact_open_action(path)
@@ -874,6 +1020,26 @@ class ReviewInboxWindow:
         except Exception as exc:
             if self.lbl_toast and self.lbl_toast.winfo_exists():
                 self.lbl_toast.configure(text=f"⚠️ 无法打开文件：{exc}", fg=C.DANGER)
+
+    def _park_job(self, job_id: str, reason: str = "") -> None:
+        if self.job_repo.park_job(job_id, reason=reason):
+            self._notify_changed()
+            self._render()
+            if self.lbl_toast and self.lbl_toast.winfo_exists():
+                self.lbl_toast.configure(
+                    text=f"🧊 已移入暂存搁置区（{reason or '暂存搁置'} · 不再参与每 35m 提醒）",
+                    fg=C.CYAN,
+                )
+
+    def _unpark_job(self, job_id: str) -> None:
+        if self.job_repo.unpark_job(job_id):
+            self._notify_changed()
+            self._render()
+            if self.lbl_toast and self.lbl_toast.winfo_exists():
+                self.lbl_toast.configure(
+                    text="↩️ 已移回「待我审核拍板」队列",
+                    fg=C.AMBER,
+                )
 
     def _resolve_job(self, job_id: str) -> None:
         self.job_repo.resolve_job(job_id)

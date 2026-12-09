@@ -254,3 +254,82 @@ def test_review_inbox_ui_and_nightwatch_job_cli_non_utf8(tmp_path):
     finally:
         voice.shutdown()
         root.destroy()
+
+
+def test_park_and_unpark_job_silences_35m_digest_and_preserves_barrier(tmp_path):
+    """验证暂存搁置区（等网络/待打磨）：移入 parked 后不计入 pending、35m 巡检彻底静音、不被归档裁剪、不阻塞电源栅栏，且可一键移回。"""
+    repo = _make_repo(tmp_path)
+    jrepo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
+    events = []
+    cur_dt = [datetime(2026, 12, 9, 10, 50, 5)]
+
+    j1 = jrepo.submit_pending_review("image", "Flow壁纸", summary="等网络")
+    j2 = jrepo.register_job("sleep", "产品孵化", power_policy="none", cutoff_hhmm="10:00", now=datetime(2026, 12, 9, 9, 0))
+    jrepo.finish_job(j2["id"], artifact_path="demo.html", summary="待打磨", outcome="pass", now=datetime(2026, 12, 9, 9, 30))
+
+    # 1. 移入暂存区后 pending 归零，parked == 2
+    assert jrepo.park_job(j1["id"], reason="网络环境待恢复", now=cur_dt[0]) is True
+    assert jrepo.park_job(j2["id"], reason="还有细节待打磨", now=cur_dt[0]) is True
+    counts = jrepo.get_counts(now=cur_dt[0])
+    assert counts["pending"] == 0
+    assert counts["parked"] == 2
+
+    # 2. 即使到整 35m 巡检拍点（10:50），因 pending==0 彻底静音不弹窗打扰
+    sched = HealthScheduler(
+        repository=repo,
+        ui_dispatcher=lambda et, pl: events.append((et, pl)),
+        clock_fn=lambda: cur_dt[0],
+        idle_fn=lambda: 300.0,
+        locked_fn=lambda: True,
+        eeg_listener=EegSentinelListener(enabled=False),
+        mono_fn=lambda: 100.0,
+        job_repository=jrepo,
+    )
+    sched.tick(1.0)
+    assert [e for e in events if e[0] == "INBOX_DIGEST_PROMPT"] == []
+
+    # 3. 禁止误把 running / resolved / canceled 工单 park；历史归档 > 100 条绝不误裁 parked
+    j_run = jrepo.register_job("active", "运行中", power_policy="sleep", cutoff_hhmm="23:00", now=cur_dt[0])
+    assert jrepo.park_job(j_run["id"], reason="不应生效") is False
+    j_can = jrepo.register_job("can", "取消单", power_policy="none", cutoff_hhmm="23:00", now=cur_dt[0])
+    jrepo.cancel_job(j_can["id"], now=cur_dt[0])
+    assert jrepo.park_job(j_can["id"], reason="不应生效") is False
+    last_res_id = ""
+    for i in range(95):
+        tmp_j = jrepo.submit_pending_review("old", f"历史{i}", now=cur_dt[0])
+        jrepo.resolve_job(tmp_j["id"], now=cur_dt[0])
+        last_res_id = tmp_j["id"]
+    assert jrepo.park_job(last_res_id, reason="不应生效") is False
+    assert len(jrepo.list_jobs(now=cur_dt[0])["parked"]) == 2
+
+    # 4. 新任务完工交卷 -> parked 绝不阻塞电源栅栏，且 unpark 回待批后不会复活旧电源策略
+    jrepo.finish_job(j_run["id"], outcome="pass", now=cur_dt[0])
+    action = jrepo.consume_ready_power_action(now=cur_dt[0])
+    assert action is not None and action["mode"] == "sleep"
+    assert jrepo.unpark_job(j1["id"], now=cur_dt[0]) is True
+    assert jrepo.get_counts(now=cur_dt[0])["pending"] == 2  # j1 + j_run
+    assert jrepo.consume_ready_power_action(now=cur_dt[0]) is None
+
+    # 4.5 回归防漏防：同批未消费 A(sleep, pass) 与 B(blocked) 并存，手动 park B 必须同步否决同批 A 的自动休眠！
+    t_b = datetime(2026, 12, 9, 22, 0, 0)
+    ja = jrepo.register_job("batchA", "正常睡", power_policy="sleep", cutoff_hhmm="09:00", now=t_b)
+    jb = jrepo.register_job("batchB", "遇阻毒丸", power_policy="sleep", cutoff_hhmm="09:00", now=t_b)
+    jrepo.finish_job(ja["id"], outcome="pass", now=t_b)
+    jrepo.finish_job(jb["id"], outcome="blocked", now=t_b)
+    assert jrepo.park_job(jb["id"], reason="网络环境待恢复", now=t_b) is True
+    assert jrepo.consume_ready_power_action(now=t_b) is None
+
+    # 5. UI 交互冒烟：一键暂存与移回
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        win = ReviewInboxWindow(parent=root, job_repo=jrepo)
+        win.show()
+        root.update_idletasks()
+        win._park_job(j1["id"], "网络环境待恢复")
+        assert jrepo.get_counts()["parked"] == 3
+        win._unpark_job(j2["id"])
+        assert jrepo.get_counts()["parked"] == 2
+        win._close()
+    finally:
+        root.destroy()
