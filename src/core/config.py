@@ -121,6 +121,10 @@ DEFAULT_CONFIG = {
     },
     "sleep": {
         "review_reminder_time": "09:30",  # 晨峰退去黄金验收时刻：仅当收件箱有待确认工单时提醒
+        "inbox_digest_enabled": True,     # 🐘 驯象人日间批处理巡检：每整 35 分钟检查一次收件箱（有交付物才喊、无货闭嘴）
+        "inbox_digest_interval_minutes": 35,
+        "inbox_digest_start": "08:30",
+        "inbox_digest_end": "20:30",
         "ai_prep_time": "19:30",          # 节点0：19:30 与 AI 拟好明早 06:00 无人值守任务单（消灭算力空置焦虑）
         "calm_time": "20:30",             # 节点1：服茶氨酸 + 备好明早爬山装备/清桌面
         "bath_time": "21:00",             # 节点2：推荐提前锁屏离桌！去温水洗澡/泡脚+放松爬山肌群

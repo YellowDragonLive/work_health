@@ -350,6 +350,18 @@ class WorkHealthApp:
                 on_open_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
             )
 
+        elif event_type == "INBOX_DIGEST_PROMPT":
+            show_review_inbox_toast(
+                parent=self.tk_root,
+                review_time=str(payload.get("review_time", "")),
+                pending_count=int(payload.get("pending_count", 0)),
+                top_titles=list(payload.get("top_titles", [])),
+                voice=self.voice,
+                on_open_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+                is_digest=True,
+                interval_minutes=int(payload.get("interval_minutes", 35)),
+            )
+
         elif event_type == "NIGHTWATCH_POWER_PROMPT":
             show_power_countdown_toast(
                 parent=self.tk_root,

@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.config import NIGHTWATCH_POWER_VOICE_SCRIPT, REVIEW_INBOX_VOICE_SCRIPT
 from core.job_store import AgentJobRepository
 from core.media import VoiceAnnouncer
+from ui.memo_window import play_gentle_chime_async
 from ui.nap_window import dismiss_active_bp_prompt, dismiss_active_nap_prompt
 from ui.theme import DayTheme as C, Fonts as F
 
@@ -56,6 +57,8 @@ def classify_artifact_open_action(raw_path: str) -> Tuple[str, str]:
 
 _active_inbox: Optional["ReviewInboxWindow"] = None
 _active_review_toast: Optional[tk.Toplevel] = None
+_active_review_speak_job: Optional[str] = None
+_active_review_autodismiss_job: Optional[str] = None
 _active_power_toast: Optional[tk.Toplevel] = None
 
 POWER_MODE_LABELS = {
@@ -74,10 +77,21 @@ OUTCOME_BADGES = {
 
 
 def dismiss_active_review_toast() -> None:
-    global _active_review_toast
+    global _active_review_toast, _active_review_speak_job, _active_review_autodismiss_job
     win = _active_review_toast
+    speak_job = _active_review_speak_job
+    dismiss_job = _active_review_autodismiss_job
     _active_review_toast = None
+    _active_review_speak_job = None
+    _active_review_autodismiss_job = None
     if win is not None:
+        for job in (speak_job, dismiss_job):
+            if job is not None:
+                try:
+                    if win.winfo_exists():
+                        win.after_cancel(job)
+                except tk.TclError:
+                    pass
         try:
             if win.winfo_exists():
                 win.destroy()
@@ -120,12 +134,14 @@ def show_review_inbox_toast(
     top_titles: List[str],
     voice: VoiceAnnouncer,
     on_open_inbox: Callable[[], None],
+    is_digest: bool = False,
+    interval_minutes: int = 35,
 ) -> None:
-    """09:30 晨峰退去黄金验收提醒卡（仅在存在 pending 工单时触发）。"""
-    global _active_review_toast
+    """09:30 黄金验收或每整 35 分钟驯象人批处理巡检提醒卡（仅在存在 pending 交付物时触发）。"""
+    global _active_review_toast, _active_review_speak_job, _active_review_autodismiss_job
+    if _active_review_toast is not None:
+        voice.stop()
     dismiss_active_review_toast()
-
-    voice.speak(REVIEW_INBOX_VOICE_SCRIPT, rate_override=-1)
 
     toast = tk.Toplevel(parent)
     _active_review_toast = toast
@@ -143,9 +159,14 @@ def show_review_inbox_toast(
     top_row = tk.Frame(inner, bg=C.BG_CARD)
     top_row.pack(fill=tk.X)
 
+    header_text = (
+        f"🐘 {review_time} 驯象人巡检 · {pending_count} 项交付物等你 5m 批阅"
+        if is_digest
+        else f"📥 {review_time} 黄金验收时刻 · {pending_count} 项 Agent 成果等你拍板"
+    )
     tk.Label(
         top_row,
-        text=f"📥 {review_time} 黄金验收时刻 · {pending_count} 项 Agent 成果等你拍板",
+        text=header_text,
         font=F.H3,
         fg=C.CYAN,
         bg=C.BG_CARD,
@@ -188,7 +209,7 @@ def show_review_inbox_toast(
 
     tk.Button(
         btn_row,
-        text=f"📂 立即打开待确认收件箱 ({pending_count})",
+        text=f"📂 立即打开收件箱看验收台 ({pending_count})",
         command=_open_now,
         font=F.SMALL,
         fg="#041c13",
@@ -203,7 +224,7 @@ def show_review_inbox_toast(
 
     tk.Button(
         btn_row,
-        text="稍后在看板查看",
+        text=f"⏰ 下个 {interval_minutes}m 再喊" if is_digest else "稍后在看板查看",
         command=_close_quiet,
         font=F.SMALL,
         fg=C.FG_MUTED,
@@ -214,7 +235,39 @@ def show_review_inbox_toast(
         cursor="hand2",
     ).pack(side=tk.RIGHT)
 
-    toast.after(40000, lambda: toast.winfo_exists() and dismiss_active_review_toast())
+    if is_digest:
+        play_gentle_chime_async()
+        digest_speech = (
+            f"工作确认节拍到了，收件箱里有 {pending_count} 项新交付物等你五分钟批阅，"
+            "点开就能直接看 HTML 验收台。"
+        )
+
+        def _speak_digest() -> None:
+            global _active_review_speak_job
+            _active_review_speak_job = None
+            try:
+                if _active_review_toast is toast and toast.winfo_exists():
+                    voice.speak(digest_speech, rate_override=-1)
+            except tk.TclError:
+                pass
+
+        try:
+            _active_review_speak_job = toast.after(340, _speak_digest)
+        except tk.TclError:
+            pass
+    else:
+        voice.speak(REVIEW_INBOX_VOICE_SCRIPT, rate_override=-1)
+
+    def _auto_dismiss() -> None:
+        global _active_review_autodismiss_job
+        _active_review_autodismiss_job = None
+        if _active_review_toast is toast:
+            dismiss_active_review_toast()
+
+    try:
+        _active_review_autodismiss_job = toast.after(40000, _auto_dismiss)
+    except tk.TclError:
+        pass
 
 
 def show_power_countdown_toast(

@@ -45,6 +45,36 @@ def is_time_in_window(current: dt_time, start: dt_time, end: dt_time) -> bool:
     return current >= start or current < end
 
 
+def compute_inbox_digest_slot(
+    now: datetime,
+    start_hhmm: str = "08:30",
+    end_hhmm: str = "21:30",
+    interval_minutes: int = 35,
+    window_minutes: int = 2,
+) -> Optional[tuple[str, str]]:
+    """计算当前时刻是否落在『每整 N 分钟（默认 35m）』收件箱巡检槽位窗口内。
+
+    返回 (slot_key, slot_hhmm)，如 ('2026-12-09_4', '10:50')；
+    若不在日间清醒窗 [start_hhmm, end_hhmm) 或偏离整拍超过 window_minutes 则返回 None，
+    彻底保证任务半路完工时保持静默、严格等到下一个整 35 分钟拍点才统一检查。
+    """
+    interval = max(5, int(interval_minutes))
+    start_t = parse_hhmm(start_hhmm, dt_time(8, 30))
+    end_t = parse_hhmm(end_hhmm, dt_time(21, 30))
+    start_m = start_t.hour * 60 + start_t.minute
+    end_m = end_t.hour * 60 + end_t.minute
+    cur_m = now.hour * 60 + now.minute
+    if cur_m < start_m or cur_m >= end_m:
+        return None
+    offset = cur_m - start_m
+    slot_idx = offset // interval
+    slot_m = start_m + slot_idx * interval
+    if (cur_m - slot_m) > max(0, int(window_minutes)):
+        return None
+    sh, sm = divmod(slot_m, 60)
+    return f"{now.strftime('%Y-%m-%d')}_{slot_idx}", f"{sh:02d}:{sm:02d}"
+
+
 class HealthScheduler:
     """统一管理日间拉伸计时与夜间四阶驯象睡眠防线的核心调度器。"""
 
@@ -122,6 +152,8 @@ class HealthScheduler:
         self._last_job_poll_mono: float = -999.0
         self._last_review_poll_mono: float = -999.0
         self._last_memo_poll_mono: float = -999.0
+        self._last_inbox_digest_slot: Optional[str] = None
+        self._last_review_prompt_at: Optional[datetime] = None
         self._cached_job_counts: Dict[str, int] = {"running": 0, "pending": 0}
         self._cached_jobs_mtime: float = -1.0
         self._cached_memos_active: int = 0
@@ -338,6 +370,77 @@ class HealthScheduler:
                         self._cached_memos_mtime = -1.0
                         self.ui_dispatcher("VOICE_MEMO_ALERT", {"memos": due_memos})
 
+            # 0.2 使用 try/finally 保证每整 35 分钟收件箱巡检在所有全屏模态判定之后收尾：
+            # - 若本 tick 触发了 MORNING / BEDTIME / STRETCH / NAP 等全屏模态，active_modal 已非 None，自动让路绝不叠窗掐麦；
+            # - 若处于锁屏/离席/手动暂停早期 return 且无全屏模态，finally 中仍准点轻喊在房内放松的主人。
+            try:
+                self._tick_body_locked(elapsed_sec, raw_mono_gap, now, locked, idle_sec)
+            finally:
+                if self.active_modal is None:
+                    self._maybe_dispatch_inbox_digest_locked(now)
+
+    def _maybe_dispatch_inbox_digest_locked(self, now: datetime) -> None:
+        """🐘 驯象人每整 35 分钟收件箱批处理巡检（仅日间清醒窗、有待确认交付物才喊、无货彻底闭嘴）。"""
+        sleep_cfg_digest = self.cfg.get("sleep", {})
+        if not bool(sleep_cfg_digest.get("inbox_digest_enabled", True)):
+            return
+        try:
+            raw_interval = int(sleep_cfg_digest.get("inbox_digest_interval_minutes", 35))
+        except (TypeError, ValueError):
+            raw_interval = 35
+        digest_interval = max(5, raw_interval)
+        slot_hit = compute_inbox_digest_slot(
+            now=now,
+            start_hhmm=str(sleep_cfg_digest.get("inbox_digest_start", "08:30")),
+            end_hhmm=str(sleep_cfg_digest.get("inbox_digest_end", "20:30")),
+            interval_minutes=digest_interval,
+        )
+        if slot_hit is None:
+            return
+        slot_key, slot_hhmm = slot_hit
+        if slot_key == self._last_inbox_digest_slot:
+            return
+        self._last_inbox_digest_slot = slot_key
+        # 若 09:30 刚触发过黄金验收提醒（15 分钟内），跳过紧邻的 09:40 巡检防重复播报
+        if (
+            self._last_review_prompt_at is not None
+            and 0.0 <= (now - self._last_review_prompt_at).total_seconds() < 900.0
+        ):
+            return
+        if not os.path.exists(self.job_repo.filepath):
+            return
+        try:
+            grouped_digest = self.job_repo.list_jobs(now=now)
+            pending_digest = grouped_digest.get("pending", [])
+        except Exception:
+            logging.error("轮询每整35分钟收件箱巡检异常", exc_info=True)
+            return
+        if pending_digest:
+            self.ui_dispatcher(
+                "INBOX_DIGEST_PROMPT",
+                {
+                    "review_time": slot_hhmm,
+                    "interval_minutes": digest_interval,
+                    "pending_count": len(pending_digest),
+                    "running_count": len(grouped_digest.get("running", [])),
+                    "top_titles": [
+                        f"[{j.get('project', '')}] {j.get('title', '')}"
+                        for j in pending_digest[:3]
+                    ],
+                },
+            )
+
+    def _tick_body_locked(
+        self,
+        elapsed_sec: float,
+        raw_mono_gap: Optional[float],
+        now: datetime,
+        locked: bool,
+        idle_sec: float,
+    ) -> None:
+        """tick 主体推进（由 tick() 持锁调用，末尾由 finally 统一收口每整 35 分钟收件箱巡检）。"""
+        if True:
+
             # 0. 系统睡眠/现代待机（Modern Standby / S3）挂起断层检测
             # 电脑休眠期间进程被冻结，唤醒瞬间用户刚摸鼠标会导致 idle_sec≈0 且 locked=False，
             # 必须通过未截断的墙钟/单调钟跳变识别真实离席时长，杜绝唤醒后继续扣离开前残余计时
@@ -464,6 +567,7 @@ class HealthScheduler:
                 pending_jobs = grouped_jobs.get("pending", [])
                 if pending_jobs:
                     self.repo.mark_review_notified(logical_date)
+                    self._last_review_prompt_at = now
                     self.ui_dispatcher(
                         "REVIEW_INBOX_PROMPT",
                         {
