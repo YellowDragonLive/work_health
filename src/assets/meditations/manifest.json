@@ -3,11 +3,19 @@
   "tracks": [
     {
       "id": "track_e_cinematic_rain_cosmos_20m",
-      "name": "雨夜山居与沧海深空 · 大师修订防惊醒版",
+      "name": "雨夜山居与沧海深空 · 大师A（纯余韵颂钵）",
       "mechanism": "cinematic_4act_awe_shuffle",
       "filename": "track_e_cinematic_rain_cosmos_20m.mp3",
       "duration_sec": 1393.7,
       "clauses": 79
+    },
+    {
+      "id": "track_f_cinematic_rain_cosmos_b_22m",
+      "name": "雨夜山居与沧海深空 · 大师B（恒雨语法渐隐）",
+      "mechanism": "cinematic_4act_constant_rain_syntax_fade",
+      "filename": "track_f_cinematic_rain_cosmos_b_22m.mp3",
+      "duration_sec": 1315.4,
+      "clauses": 73
     },
     {
       "id": "track_a_cosmic_dust",

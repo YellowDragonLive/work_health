@@ -71,7 +71,7 @@ def test_meditation_shuffle_bag_no_repeat_and_eeg_session_logging(tmp_path):
 def test_production_meditation_assets_exist_and_load():
     player = MeditationBlindBoxPlayer(enable_audio=False)
     tracks = player.list_tracks()
-    assert len(tracks) == 5
+    assert len(tracks) == 6
     ids = {t["id"] for t in tracks}
     assert ids == {
         "track_a_cosmic_dust",
@@ -79,6 +79,7 @@ def test_production_meditation_assets_exist_and_load():
         "track_c_cognitive_shuffle",
         "track_d_minimal_handoff",
         "track_e_cinematic_rain_cosmos_20m",
+        "track_f_cinematic_rain_cosmos_b_22m",
     }
 
 
