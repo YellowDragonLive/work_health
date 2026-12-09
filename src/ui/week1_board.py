@@ -730,7 +730,7 @@ class Week1Dashboard:
                 C.AMBER,
             ),
             (
-                "🌿 今日爬山互补拉伸",
+                "🌿 今日运动互补拉伸",
                 f"{today_item['stretch_done']} / {today_item['stretch_target']} 次",
                 f"满 {work_mins}m 提前 30s 柔和预告 · 急救重置余 {resets_left}/3",
                 C.ACCENT_BRIGHT,

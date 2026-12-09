@@ -44,8 +44,8 @@ class MeditationBlindBoxPlayer:
         self.enable_audio = enable_audio
 
         self._lock = threading.RLock()
-        self._bag: List[Dict[str, Any]] = []
-        self._last_track_id: Optional[str] = None
+        self._bags: Dict[tuple, List[Dict[str, Any]]] = {}
+        self._last_track_ids: Dict[tuple, Optional[str]] = {}
         self._current_track: Optional[Dict[str, Any]] = None
         self._current_session_id: Optional[str] = None
         self._channel: Any = None
@@ -68,6 +68,7 @@ class MeditationBlindBoxPlayer:
                     fpath = os.path.join(self.meditations_dir, fname)
                     if fname and os.path.exists(fpath):
                         entry = dict(item)
+                        entry.setdefault("id", os.path.splitext(fname)[0])
                         entry["filepath"] = fpath
                         tracks.append(entry)
             except (OSError, json.JSONDecodeError):
@@ -86,20 +87,41 @@ class MeditationBlindBoxPlayer:
                     })
         return tracks
 
-    def _draw_next_track_locked(self) -> Optional[Dict[str, Any]]:
-        tracks = self.list_tracks()
+    @staticmethod
+    def _filter_tracks_for_context(tracks: List[Dict[str, Any]], context: str) -> List[Dict[str, Any]]:
+        """按 contexts 标签分流（nap 抽短轨 / sleep 抽 22m 大师长片；未标注 contexts 的轨默认全场景兼容）。"""
+        if not tracks:
+            return []
+        ctx = (context or "manual").strip().lower()
+        matched: List[Dict[str, Any]] = []
+        for t in tracks:
+            raw_ctxs = t.get("contexts")
+            if not raw_ctxs or not isinstance(raw_ctxs, list):
+                matched.append(t)
+                continue
+            norm_ctxs = {str(c).strip().lower() for c in raw_ctxs if str(c).strip()}
+            if not norm_ctxs or ctx in norm_ctxs:
+                matched.append(t)
+        return matched if matched else list(tracks)
+
+    def _draw_next_track_locked(self, context: str = "manual") -> Optional[Dict[str, Any]]:
+        all_tracks = self.list_tracks()
+        tracks = self._filter_tracks_for_context(all_tracks, context)
         if not tracks:
             return None
+        pool_key = tuple(sorted(str(t.get("id") or "") for t in tracks))
         valid_ids = {t["id"] for t in tracks}
-        self._bag = [t for t in self._bag if t.get("id") in valid_ids]
-        if not self._bag:
-            self._bag = list(tracks)
-            self._rng.shuffle(self._bag)
+        bag = [t for t in self._bags.get(pool_key, []) if t.get("id") in valid_ids]
+        last_id = self._last_track_ids.get(pool_key)
+        if not bag:
+            bag = list(tracks)
+            self._rng.shuffle(bag)
             # 跨轮边界防连续抽中同一条
-            if len(self._bag) > 1 and self._bag[0].get("id") == self._last_track_id:
-                self._bag.append(self._bag.pop(0))
-        chosen = dict(self._bag.pop(0))
-        self._last_track_id = chosen.get("id")
+            if len(bag) > 1 and bag[0].get("id") == last_id:
+                bag.append(bag.pop(0))
+        chosen = dict(bag.pop(0))
+        self._bags[pool_key] = bag
+        self._last_track_ids[pool_key] = chosen.get("id")
         return chosen
 
     def _append_session_log(self, entry: Dict[str, Any]) -> None:
@@ -169,7 +191,7 @@ class MeditationBlindBoxPlayer:
         """随机抽取一条正交冥想轨道播放并记录实验时间戳，返回轨道元数据。"""
         with self._lock:
             self.stop(fade_ms=300)
-            track = self._draw_next_track_locked()
+            track = self._draw_next_track_locked(context=context)
             if track is None:
                 return None
 

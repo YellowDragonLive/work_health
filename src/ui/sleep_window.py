@@ -121,16 +121,16 @@ def show_calm_toast(
     voice: VoiceAnnouncer,
     on_early_lock: Optional[Callable[[], None]] = None,
 ) -> None:
-    """20:30 节点 1：服茶氨酸 + 清桌面备爬山包。"""
+    """20:30 节点 1：服茶氨酸 + 清桌面备运动包。"""
     voice.speak(
         f"现在是 {calm_time}，脱屏着陆第一步。请随水服下一粒茶氨酸，不再拆开任何新盲盒。"
-        f"接下来半小时可以清理桌面，把明天早上爬山的衣服和水壶准备好。"
+        f"接下来半小时可以清理桌面，把明天早上运动的衣服和水壶准备好。"
     )
     _show_corner_toast(
         parent=parent,
         border_color="#10b981",
-        title=f"🍵 {calm_time} 脱屏第1步 · 服茶氨酸 + 备爬山包",
-        body_text=f"随水服 1 粒茶氨酸（禁开新坑）👉 线下替代事：整理桌面杂物、备好明早爬山鞋服与水壶，{bath_time} 准备去泡脚洗浴。",
+        title=f"🍵 {calm_time} 脱屏第1步 · 服茶氨酸 + 备运动包",
+        body_text=f"随水服 1 粒茶氨酸（禁开新坑）👉 线下替代事：整理桌面杂物、备好明早运动鞋服与水壶，{bath_time} 准备去泡脚洗浴。",
         early_lock_label="🛁 工作已清完，现在就提前寄存锁屏离桌",
         on_early_lock=on_early_lock,
         on_dismiss=voice.stop,
@@ -144,16 +144,16 @@ def show_bath_toast(
     voice: VoiceAnnouncer,
     on_early_lock: Optional[Callable[[], None]] = None,
 ) -> None:
-    """21:00 节点 2：推荐提前锁屏去温水洗澡/泡脚 + 松解爬山小腿（核心体温降温催困）。"""
+    """21:00 节点 2：推荐提前锁屏去温水洗澡/泡脚 + 松解运动小腿（核心体温降温催困）。"""
     voice.speak(
         f"现在是 {bath_time}，脱屏着陆第二步。强烈建议现在就锁掉电脑离开书房！"
-        "去洗个温水澡或泡脚十五分钟，顺便揉按放松今天爬山后的小腿肌肉，让身体自然升温散热产生睡意。"
+        "去洗个温水澡或泡脚十五分钟，顺便揉按放松今天运动后的小腿肌肉，让身体自然升温散热产生睡意。"
     )
     _show_corner_toast(
         parent=parent,
         border_color="#38bdf8",
         title=f"🛁 {bath_time} 脱屏第2步 · 温水泡脚 + 小腿筋膜松解",
-        body_text=f"线下替代事：离开电脑去洗热水澡或 40°C 泡脚 15 分钟 + 泡沫轴/手揉爬山后的小腿（降核心体温，催生 {wind_down_time} 后的浓厚困意）。",
+        body_text=f"线下替代事：离开电脑去洗热水澡或 40°C 泡脚 15 分钟 + 泡沫轴/手揉运动后的小腿（降核心体温，催生 {wind_down_time} 后的浓厚困意）。",
         early_lock_label="🛁 立即寄存明早任务并锁屏去洗浴泡脚",
         on_early_lock=on_early_lock,
         on_dismiss=voice.stop,
@@ -195,12 +195,12 @@ def show_scan_toast(
     if custom_track_name:
         body = (
             f"🌌 正在为你播放盲盒冥想：《{custom_track_name}》\n"
-            "不扫描身体、不查岗心跳与睡意——把世界交还给宇宙，安心关灯下班。"
+            "把世界交还给窗外夜色与星海，安心关灯下班。"
         )
         on_dismiss = None
     else:
         voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
-        body = "关灯躺平，不数数、不查岗心跳与睡意！把耳朵放向窗外夜色，任由身体像暖沙陷进床垫。"
+        body = "关灯躺平，把耳朵轻轻放向窗外夜色；哪怕只是闭眼静息，身心就已经在深层修复了。"
         on_dismiss = voice.stop
     _show_corner_toast(
         parent=parent,
@@ -271,12 +271,12 @@ class BedtimeFullscreenWindow:
         if self.mode == "dawn_guard":
             badge_color = "#fb923c"
             badge_text = f"🌌 黎明防早醒禁区（{self.curfew_end} 前绝对黑屏）"
-            headline = "这股早起悸动只是睡眠周期切换的皮质醇假象！"
+            headline = "凌晨醒来只是睡眠周期切换的正常过场，安心续睡就好！"
             sub_tip = (
-                "千万不要在 6 点前看屏幕喂养多巴胺，否则明早 4 点还会被大象拱醒。\n"
-                "请立即锁屏回床：做 3 次『两短吸、一长呼』，闭眼静静内观胸口的悸动感，把最后 1.5 小时黄金 REM 睡回来！"
+                f"现在离早上 {self.curfew_end} 还有一段时间，让眼睛远离屏幕光线，守住褪黑素。\n"
+                "请立即锁屏回床：把耳朵轻轻放向窗外安静的夜色，哪怕只是闭眼静躺，身体就已经在继续修复了。"
             )
-            btn_label = "🧘  不喂大象！立即锁屏回床做内观冥想  (Enter)"
+            btn_label = "🌙  立即锁屏回床，听夜色安心续睡  (Enter)"
         elif self.mode == "curfew":
             badge_color = NC.CORAL
             badge_text = "🚨 深夜宵禁劝睡防线"
@@ -287,7 +287,7 @@ class BedtimeFullscreenWindow:
             badge_color = NC.AMBER
             badge_text = f"🌙 {self.target_bedtime} 天然困意冲浪窗已开启"
             headline = "趁着现在的睡意顺流而下，去睡满 7 小时整觉"
-            sub_tip = f"🌿 今日已完成起身拉伸：{self.stretch_done} / {self.stretch_target} 次  ·  锁屏后做 10 分钟呼吸冥想无缝入睡"
+            sub_tip = f"🌿 今日已完成起身拉伸：{self.stretch_done} / {self.stretch_target} 次  ·  锁屏后听窗外夜色或助眠音轨无缝入睡"
             btn_label = "🌙  寄存明早任务，立即锁屏去冥想  (Enter)"
 
         tk.Label(
@@ -337,7 +337,7 @@ class BedtimeFullscreenWindow:
             justify="center",
         ).pack()
 
-        # 21:50 沉重感入眠扫描口诀与慢速领读按钮
+        # 21:50 向外听夜色入眠引导口诀与慢速领读按钮
         tk.Frame(info_card, bg=NC.BORDER, height=1).pack(fill=tk.X, pady=(12, 10))
         tk.Label(
             info_card,
@@ -351,7 +351,7 @@ class BedtimeFullscreenWindow:
 
         tk.Button(
             info_card,
-            text="🎧 慢速领读「沉重感扫描」入眠引导语",
+            text="🎧 慢速领读「向外听夜色」入眠引导语",
             command=lambda: self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2),
             font=F.SMALL,
             fg=NC.FG_MAIN,
@@ -458,8 +458,8 @@ class BedtimeFullscreenWindow:
 
         if self.mode == "dawn_guard":
             self.voice.speak(
-                f"现在还不到早上 {self.curfew_end}。胸口的悸动只是睡眠周期末尾的皮质醇微浪，千万不要看屏幕奖励大象。"
-                "请按下回车锁屏，回到床上做三次深长呼气与内观冥想，把最后一段黄金睡眠续回来。"
+                f"现在还不到早上 {self.curfew_end}，凌晨醒来只是睡眠周期切换的正常微浪。"
+                "请按下回车锁屏回床，把耳朵轻轻放向窗外安静的夜色，哪怕只是闭眼静静躺着，身体就已经在继续修复了。"
             )
         elif self.mode == "curfew":
             self.voice.speak(
@@ -495,7 +495,7 @@ class BedtimeFullscreenWindow:
             return
         note_val = self.entry_note.get("1.0", tk.END).strip() if self.entry_note else ""
         self._cleanup(stop_voice=False)
-        # 锁屏瞬间以慢语速温柔播报「沉重感扫描」口诀，伴送用户离开书房关灯上床
+        # 锁屏瞬间以慢语速温柔播报「向外听夜色」引导语，伴送用户离开书房关灯上床
         self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
         should_lock = self.on_confirm_sleep(note_val)
         if should_lock:

@@ -68,8 +68,12 @@ def test_meditation_shuffle_bag_no_repeat_and_eeg_session_logging(tmp_path):
     assert data["sessions"][-1]["ended_at"] is not None
 
 
-def test_production_meditation_assets_exist_and_load():
-    player = MeditationBlindBoxPlayer(enable_audio=False)
+def test_production_meditation_assets_exist_and_load(tmp_path):
+    sessions_file = tmp_path / "meditation_sessions.json"
+    player = MeditationBlindBoxPlayer(
+        sessions_file=str(sessions_file),
+        enable_audio=False,
+    )
     tracks = player.list_tracks()
     assert len(tracks) == 6
     ids = {t["id"] for t in tracks}
@@ -81,6 +85,28 @@ def test_production_meditation_assets_exist_and_load():
         "track_e_cinematic_rain_cosmos_20m",
         "track_f_cinematic_rain_cosmos_b_22m",
     }
+
+    # 验证生产分池隔离 + 穿插抽取不互相重置洗牌袋：nap 只抽 4~5 分钟短轨，sleep 只抽 22 分钟大师 A/B
+    nap_draws = [player.play_random(context="nap")["id"] for _ in range(2)]
+    sleep_draw_1 = player.play_random(context="sleep")["id"]
+    nap_draws.extend(player.play_random(context="nap")["id"] for _ in range(2))
+    sleep_draw_2 = player.play_random(context="sleep")["id"]
+
+    assert set(nap_draws) == {
+        "track_a_cosmic_dust",
+        "track_b_mountain_sea",
+        "track_c_cognitive_shuffle",
+        "track_d_minimal_handoff",
+    }
+    assert {sleep_draw_1, sleep_draw_2} == {
+        "track_e_cinematic_rain_cosmos_20m",
+        "track_f_cinematic_rain_cosmos_b_22m",
+    }
+
+    # 验证 manual 全池可覆盖全部 6 条轨道
+    manual_draws = [player.play_random(context="manual")["id"] for _ in range(6)]
+    assert set(manual_draws) == ids
+    player.stop()
 
 
 def test_nap_ambient_music_swells_then_fades_to_silence():

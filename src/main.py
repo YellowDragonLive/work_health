@@ -368,7 +368,7 @@ class WorkHealthApp:
                 lambda _i, _m: self.scheduler.trigger_bedtime_preview(),
             ),
             pystray.MenuItem(
-                "🌌 随机助眠冥想 (4套盲盒)",
+                "🌌 随机助眠冥想 (日夜分池盲盒)",
                 self._toggle_meditation_blindbox,
                 checked=lambda _item: self.meditation.is_playing(),
             ),
