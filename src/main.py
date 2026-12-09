@@ -1,4 +1,4 @@
-"""Work Health v3.0 应用主入口（首月框架 · 第一周『驯象整觉 22:00~06:00 + 语音拉伸』筑基版）。"""
+"""Work Health 应用主入口（护血管降压 × 驯象人 35m 节拍 × 22:00 整觉守护）。"""
 
 import os
 
@@ -57,8 +57,6 @@ from ui.review_inbox_window import (
 from ui.sleep_window import (
     BedtimeFullscreenWindow,
     MorningCheckinDialog,
-    open_ai_dispatch_planner,
-    show_ai_prep_toast,
     show_bath_toast,
     show_calm_toast,
     show_scan_toast,
@@ -97,7 +95,6 @@ class WorkHealthApp:
         self.bgm = BgmPlayer(
             enabled=bool(audio_cfg.get("bgm_enabled", True)),
             volume=float(audio_cfg.get("volume", 0.18)),
-            custom_path=audio_cfg.get("reminder_bgm_path"),
             surprise_dir=audio_cfg.get("surprise_dir"),
         )
         # 广播级语音闪避接线：语音教练开口瞬间平滑压低背景原声/颂钵，播毕自动丝滑回升
@@ -210,12 +207,16 @@ class WorkHealthApp:
             active is not None,
             str(active.get("effective_trigger_at") or active.get("trigger_at", ""))[-5:] if active else "",
         )
-        cur_sig = (memo_sig, job_sig, master_state)
+        audio_state = (
+            self.meditation.is_playing(),
+            self.bgm.is_sleep_ambient_playing(),
+        )
+        cur_sig = (memo_sig, job_sig, master_state, audio_state)
         if self._last_tray_sync_sig is None:
             self._last_tray_sync_sig = cur_sig
             return
         if cur_sig != self._last_tray_sync_sig:
-            prev_memo_sig, prev_job_sig, prev_master = self._last_tray_sync_sig
+            prev_memo_sig, prev_job_sig, prev_master, _prev_audio = self._last_tray_sync_sig
             self._last_tray_sync_sig = cur_sig
             if memo_sig != prev_memo_sig:
                 self.scheduler.invalidate_memo_cache()
@@ -345,63 +346,34 @@ class WorkHealthApp:
     def _toggle_meditation_blindbox(self, _icon: Any = None, _item: Any = None) -> None:
         if self.meditation.is_playing():
             self.meditation.stop(fade_ms=1200)
+            self._refresh_tray_menu()
             return
         track = self.meditation.play_random(context="manual")
         if track is None:
             self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
+        self._refresh_tray_menu()
 
     def _toggle_autostart(self, _icon: Any, _item: Any) -> None:
         set_autostart(not is_autostart_enabled())
 
     def _build_tray_menu(self) -> pystray.Menu:
-        return pystray.Menu(
-            pystray.MenuItem(self._format_tray_status, None, enabled=False),
-            pystray.Menu.SEPARATOR,
+        """极简主菜单（9 项高频核心 + 1 个折叠高级设置子菜单），告别冗长托盘列表。"""
+        settings_submenu = pystray.Menu(
             pystray.MenuItem(
-                "📊 打开首周筑基看板 (睡眠×拉伸)",
-                lambda _i, _m: self.enqueue_ui_event("OPEN_DASHBOARD", {}),
-                default=True,
-            ),
-            pystray.MenuItem(
-                "🧘 立即开始语音拉伸",
-                lambda _i, _m: self.scheduler.trigger_stretch_now(),
-            ),
-            pystray.MenuItem(
-                "💓 立即做 3 分钟血管减压操 (4套医学降压流轮换)",
+                "💓 立即做 3 分钟血管减压操",
                 lambda _i, _m: self.scheduler.trigger_bp_relief_now(),
             ),
             pystray.MenuItem(
-                "🤖 打开明日 06:00 AI 无人值守派单舱",
-                lambda _i, _m: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
-            ),
-            pystray.MenuItem(
-                self._format_inbox_menu_label,
-                lambda _i, _m: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
-            ),
-            pystray.MenuItem(
-                self._format_xunxiang_timer_label,
-                self._toggle_xunxiang_master_timer,
-                checked=lambda _item: self._is_xunxiang_master_timer_active(),
-            ),
-            pystray.MenuItem(
-                self._format_memo_menu_label,
-                lambda _i, _m: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
-            ),
-            pystray.MenuItem(
-                "😴 开启 20 分钟黄金午休 (Power Nap)",
-                lambda _i, _m: self.scheduler.trigger_nap_now(),
-            ),
-            pystray.MenuItem(
-                "🌙 预览 22:00 驯象锁屏守护",
+                "🌙 预览 22:00 锁屏守护",
                 lambda _i, _m: self.scheduler.trigger_bedtime_preview(),
             ),
             pystray.MenuItem(
-                "🌌 随机播放助眠冥想 (4套盲盒 · 脑电选优)",
+                "🌌 随机助眠冥想 (4套盲盒)",
                 self._toggle_meditation_blindbox,
                 checked=lambda _item: self.meditation.is_playing(),
             ),
             pystray.MenuItem(
-                "🔔 晚间 Delta 颂钵助眠音 (21:00自动循环)",
+                "🔔 晚间 Delta 颂钵助眠音",
                 self._toggle_sleep_ambient,
                 checked=lambda _item: self.bgm.is_sleep_ambient_playing(),
             ),
@@ -412,21 +384,53 @@ class WorkHealthApp:
                 checked=lambda _item: self.voice.enabled,
             ),
             pystray.MenuItem(
-                "🧠 允许佩戴头环时接管休息调度",
+                "🧠 头环接管休息调度",
                 self._toggle_eeg,
                 checked=lambda _item: bool(self.cfg.get("eeg", {}).get("enabled", True)),
-            ),
-            pystray.MenuItem(
-                "⏸️ 暂停日间久坐计时",
-                self._toggle_pause,
-                checked=lambda _item: self.scheduler.manual_paused,
             ),
             pystray.MenuItem(
                 "🚀 开机自动启动",
                 self._toggle_autostart,
                 checked=lambda _item: is_autostart_enabled(),
             ),
+        )
+        return pystray.Menu(
+            pystray.MenuItem(self._format_tray_status, None, enabled=False),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "📊 打开节律控制台",
+                lambda _i, _m: self.enqueue_ui_event("OPEN_DASHBOARD", {}),
+                default=True,
+            ),
+            pystray.MenuItem(
+                self._format_inbox_menu_label,
+                lambda _i, _m: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+            ),
+            pystray.MenuItem(
+                self._format_xunxiang_timer_label,
+                self._toggle_xunxiang_master_timer,
+                checked=lambda _item: self._is_xunxiang_master_timer_active(),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "🧘 立即开始语音拉伸 / 减压",
+                lambda _i, _m: self.scheduler.trigger_stretch_now(),
+            ),
+            pystray.MenuItem(
+                "😴 开启 20 分钟黄金午休",
+                lambda _i, _m: self.scheduler.trigger_nap_now(),
+            ),
+            pystray.MenuItem(
+                self._format_memo_menu_label,
+                lambda _i, _m: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
+            ),
+            pystray.MenuItem(
+                "⏸️ 暂停日间久坐计时",
+                self._toggle_pause,
+                checked=lambda _item: self.scheduler.manual_paused,
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("⚙️ 音频与高级设置", settings_submenu),
             pystray.MenuItem("❌ 退出程序", self._on_quit_clicked),
         )
 
@@ -464,8 +468,6 @@ class WorkHealthApp:
                 eeg_listener=self.scheduler.eeg_listener,
                 on_trigger_nap=self.scheduler.trigger_nap_now,
                 get_status_snapshot=self.scheduler.get_status_snapshot,
-                on_trigger_bp_relief=self.scheduler.trigger_bp_relief_now,
-                on_open_ai_planner=lambda: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
                 on_open_review_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
                 on_open_memo_manager=lambda: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
                 on_play_meditation=self._toggle_meditation_blindbox,
@@ -501,20 +503,6 @@ class WorkHealthApp:
         elif event_type == "REFRESH_INBOX":
             self._sync_memo_state_changed_on_main()
 
-        elif event_type == "REVIEW_INBOX_PROMPT":
-            def _open_morning_inbox() -> None:
-                self._arm_xunxiang_master_timer(skip_if_active=True)
-                self.enqueue_ui_event("OPEN_REVIEW_INBOX", {})
-
-            show_review_inbox_toast(
-                parent=self.tk_root,
-                review_time=str(payload.get("review_time", "09:30")),
-                pending_count=int(payload.get("pending_count", 0)),
-                top_titles=list(payload.get("top_titles", [])),
-                voice=self.voice,
-                on_open_inbox=_open_morning_inbox,
-            )
-
         elif event_type == "INBOX_DIGEST_PROMPT":
             def _open_inbox_with_master_timer() -> None:
                 self._arm_xunxiang_master_timer(skip_if_active=True)
@@ -527,7 +515,6 @@ class WorkHealthApp:
                 top_titles=list(payload.get("top_titles", [])),
                 voice=self.voice,
                 on_open_inbox=_open_inbox_with_master_timer,
-                is_digest=True,
                 interval_minutes=int(payload.get("interval_minutes", 35)),
             )
 
@@ -543,13 +530,6 @@ class WorkHealthApp:
                 ),
             )
 
-        elif event_type == "OPEN_AI_PLANNER":
-            open_ai_dispatch_planner(
-                parent=self.tk_root,
-                repo=self.repo,
-                on_saved=lambda _txt: refresh_active_dashboard_if_open(),
-            )
-
         elif event_type == "BP_RELIEF_PROMPT":
             show_bp_relief_prompt_toast(
                 parent=self.tk_root,
@@ -557,16 +537,6 @@ class WorkHealthApp:
                 routine_title=str(payload.get("routine_title", "血管减压操")),
                 voice=self.voice,
                 on_start_bp_relief=self.scheduler.trigger_bp_relief_now,
-            )
-
-        elif event_type == "SLEEP_AI_PREP":
-            show_ai_prep_toast(
-                parent=self.tk_root,
-                ai_prep_time=str(payload.get("ai_prep_time", "19:30")),
-                calm_time=str(payload.get("calm_time", "20:30")),
-                existing_plan=str(payload.get("existing_plan", "")),
-                voice=self.voice,
-                on_open_planner=lambda: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
             )
 
         elif event_type == "STRETCH_PRE_ALERT":
@@ -768,8 +738,8 @@ class WorkHealthApp:
             if "--autostart" not in sys.argv:
                 try:
                     icon.notify(
-                        "AI错峰协同×护血管节律：11:15/16:45血管减压操 ➔ 19:30拟AI单 ➔ 22:00整觉 ➔ 06:00一键派AI",
-                        "Work Health 生理与协同引擎已就绪",
+                        "护血管降压 × 驯象人 35m 收件箱节拍 × 16:45 傍晚减压操 × 22:00 整觉守护",
+                        "Work Health 生理节律引擎已就绪",
                     )
                 except Exception:
                     pass

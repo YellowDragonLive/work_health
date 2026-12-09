@@ -26,9 +26,6 @@ def _make_repo(tmp_path) -> HabitRepository:
     repo = HabitRepository(
         config_path=os.path.join(tmp_path, "config.json"),
         habit_path=os.path.join(tmp_path, "habit_data.json"),
-        health_path=os.path.join(tmp_path, "health_data.json"),
-        journal_path=os.path.join(tmp_path, "journal_data.json"),
-        life_game_path=os.path.join(tmp_path, "life_game.json"),
     )
     # 隔离测试端口与临时 sdk_root，确保单测绝不向运行中的生产端口 9198 发包
     cfg = repo.load_config()

@@ -16,9 +16,6 @@ from typing import Any, Callable, Dict, List, Optional
 from core.config import (
     CONFIG_FILE,
     HABIT_DATA_FILE,
-    HEALTH_DATA_FILE,
-    JOURNAL_DATA_FILE,
-    LIFE_GAME_FILE,
     deep_merge_config,
 )
 from core.file_lock import atomic_write_json, cross_process_lock
@@ -81,14 +78,12 @@ def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -
     return {
         "sleep": {
             "target_bedtime": target_bedtime,
-            "review_notified": False,      # 09:30 黄金验收窗「待确认收件箱」提醒标记
-            "ai_prep_notified": False,     # 19:30 与 AI 拟定明早 06:00 无人值守任务单提醒标记
             "calm_notified": False,        # 20:30 茶氨酸+备爬山包提醒标记
             "bath_notified": False,        # 21:00 脱屏去泡脚/洗澡松解提醒标记
             "wind_down_notified": False,   # 21:30 甘氨酸镁+翻纸质书提醒标记
             "scan_notified": False,        # 21:50 关灯沉重感扫描引导语提醒标记
             "snooze_used": False,
-            "elephant_note": "",           # 睡前寄存的「明早头等舱任务」（哄大象安心睡觉）
+            "elephant_note": "",           # 睡前寄存的一句话念头（哄大象安心睡觉）
             "pc_lock_time": None,          # "HH:MM:SS"
             "pc_on_time": None,            # bool: 电脑是否在目标宽限期内锁屏离场
             "dawn_wake_intercepts": 0,     # 03:00~06:00 早醒碰电脑被劝回床冥想的次数
@@ -100,7 +95,6 @@ def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -
             "completed_count": 0,
             "rest_only_count": 0,
             "emergency_resets_used": 0,
-            "bp_morning_notified": False,  # 11:15 上午血管减压操加餐提醒标记
             "bp_relief_notified": False,   # 16:45 傍晚血压小高峰血管减压操提醒标记
             "sessions": [],                # [{"time": "HH:MM:SS", "routine_id": "..."}]
         },
@@ -111,9 +105,6 @@ def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -
             "start_time": None,
             "duration_minutes": 0,
         },
-        # 为第 2~4 周预留无损扩展槽位
-        "metrics": None,
-        "focus_votes": [],
     }
 
 
@@ -124,15 +115,9 @@ class HabitRepository:
         self,
         config_path: str = CONFIG_FILE,
         habit_path: str = HABIT_DATA_FILE,
-        health_path: str = HEALTH_DATA_FILE,
-        journal_path: str = JOURNAL_DATA_FILE,
-        life_game_path: str = LIFE_GAME_FILE,
     ):
         self.config_store = JsonStore(config_path, lambda: deep_merge_config({}))
         self.habit_store = JsonStore(habit_path, _default_habit_root)
-        self.health_store = JsonStore(health_path, dict)
-        self.journal_store = JsonStore(journal_path, dict)
-        self.life_game_store = JsonStore(life_game_path, dict)
 
     def load_config(self) -> Dict[str, Any]:
         with cross_process_lock(self.config_store.filepath):
@@ -190,28 +175,10 @@ class HabitRepository:
             self.habit_store.save(root)
             return record
 
-    def mark_review_notified(self, logical_date: str) -> None:
-        self.update_day_record(
-            logical_date,
-            lambda r: r["sleep"].__setitem__("review_notified", True),
-        )
-
     def mark_calm_notified(self, logical_date: str) -> None:
         self.update_day_record(
             logical_date,
             lambda r: r["sleep"].__setitem__("calm_notified", True),
-        )
-
-    def mark_ai_prep_notified(self, logical_date: str) -> None:
-        self.update_day_record(
-            logical_date,
-            lambda r: r["sleep"].__setitem__("ai_prep_notified", True),
-        )
-
-    def mark_bp_morning_notified(self, logical_date: str) -> None:
-        self.update_day_record(
-            logical_date,
-            lambda r: r["stretch"].__setitem__("bp_morning_notified", True),
         )
 
     def mark_bp_relief_notified(self, logical_date: str) -> None:
@@ -219,26 +186,6 @@ class HabitRepository:
             logical_date,
             lambda r: r["stretch"].__setitem__("bp_relief_notified", True),
         )
-
-    def save_ai_dispatch_plan(self, plan_text: str, now: Optional[datetime] = None) -> str:
-        """保存今晚与 AI 共同拟定的「明早 06:00 AI 无人值守任务清单」（复用 elephant_note 槽位保持完全兼容）。"""
-        cfg = self.load_config()
-        now = now or datetime.now()
-        logical_date = get_logical_date_str(now, cfg["sleep"]["curfew_end"])
-        cleaned = (plan_text or "").strip()
-        self.update_day_record(
-            logical_date,
-            lambda r: r["sleep"].__setitem__("elephant_note", cleaned),
-            cfg,
-        )
-        return cleaned
-
-    def get_ai_dispatch_plan(self, now: Optional[datetime] = None) -> str:
-        cfg = self.load_config()
-        now = now or datetime.now()
-        logical_date = get_logical_date_str(now, cfg["sleep"]["curfew_end"])
-        rec = self.get_day_record(logical_date, cfg)
-        return str(rec.get("sleep", {}).get("elephant_note", "") or "")
 
     def mark_bath_notified(self, logical_date: str) -> None:
         self.update_day_record(
@@ -493,25 +440,13 @@ class HabitRepository:
         )
 
         nap_cfg = cfg.get("nap", {})
-        today_rec_raw = days_map.get(today_logical.isoformat(), {})
-        yest_rec_raw = days_map.get((today_logical - timedelta(days=1)).isoformat(), {})
-        today_ai_plan = ""
-        if isinstance(today_rec_raw, dict) and isinstance(today_rec_raw.get("sleep"), dict):
-            today_ai_plan = str(today_rec_raw["sleep"].get("elephant_note", "") or "")
-        yesterday_ai_plan = ""
-        if isinstance(yest_rec_raw, dict) and isinstance(yest_rec_raw.get("sleep"), dict):
-            yesterday_ai_plan = str(yest_rec_raw["sleep"].get("elephant_note", "") or "")
-
         return {
-            "current_week": cfg.get("current_week", 1),
             "nap_enabled": bool(nap_cfg.get("enabled", True)),
             "nap_start_time": nap_cfg.get("start_time", "12:45"),
             "nap_window_end": nap_cfg.get("window_end", "13:55"),
             "nap_duration_minutes": int(nap_cfg.get("duration_minutes", 20)),
             "work_minutes": int(cfg["stretch"].get("work_minutes", 35)),
-            "bp_morning_time": cfg["stretch"].get("bp_morning_time", "11:15"),
             "bp_relief_time": cfg["stretch"].get("bp_relief_time", "16:45"),
-            "ai_prep_time": cfg["sleep"].get("ai_prep_time", "19:30"),
             "calm_time": cfg["sleep"].get("calm_time", "20:30"),
             "bath_time": cfg["sleep"].get("bath_time", "21:00"),
             "wind_down_time": cfg["sleep"].get("wind_down_time", "21:30"),
@@ -519,8 +454,6 @@ class HabitRepository:
             "target_bedtime": cfg["sleep"]["target_bedtime"],
             "curfew_end": cfg["sleep"]["curfew_end"],
             "stretch_target": cfg["stretch"]["daily_target"],
-            "today_ai_plan": today_ai_plan,
-            "yesterday_ai_plan": yesterday_ai_plan,
             "sleep_streak": sleep_streak,
             "dual_achieved_days": dual_achieved_days,
             "history": history,

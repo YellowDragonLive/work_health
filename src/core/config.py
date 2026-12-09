@@ -1,4 +1,4 @@
-"""全局路径常量、首月四阶演进元数据与系统默认配置。"""
+"""全局路径常量与系统默认配置。"""
 
 import copy
 import os
@@ -9,56 +9,12 @@ ASSETS_DIR = os.path.join(SRC_DIR, "assets")
 
 CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.json")
 HABIT_DATA_FILE = os.path.join(PROJECT_ROOT, "habit_data.json")
-HEALTH_DATA_FILE = os.path.join(PROJECT_ROOT, "health_data.json")
-JOURNAL_DATA_FILE = os.path.join(PROJECT_ROOT, "journal_data.json")
-LIFE_GAME_FILE = os.path.join(PROJECT_ROOT, "life_game.json")
 AGENT_JOBS_FILE = os.path.join(PROJECT_ROOT, "agent_jobs.json")
 VOICE_MEMOS_FILE = os.path.join(PROJECT_ROOT, "voice_memos.json")
 LOG_FILE = os.path.join(PROJECT_ROOT, "app.log")
 
 SINGLETON_HOST = "127.0.0.1"
 SINGLETON_PORT = 45678
-
-MONTH1_STAGE_META = {
-    1: {
-        "week": 1,
-        "code": "energy_foundation",
-        "title": "第 1 周 · 生理筑基周",
-        "subtitle": "20:30~22:00 脱屏着陆仪式 + 06:00 防早醒禁区 + 久坐语音拉伸",
-        "enabled_modules": ["sleep_guardian", "stretch_coach"],
-        "goal_desc": "每晚按离线清单脱屏着陆（泡脚/纸书/冥想），守住 06:00 前黑屏，日均 5 次拉伸",
-    },
-    2: {
-        "week": 2,
-        "code": "body_metrics",
-        "title": "第 2 周 · 体征反馈周",
-        "subtitle": "解锁晨起体重/血压 10 秒快照与 14 天趋势图",
-        "enabled_modules": ["sleep_guardian", "stretch_coach", "body_metrics"],
-        "goal_desc": "保持整觉与拉伸，连续记录晨起体征，观察舒张压与体重下降趋势",
-    },
-    3: {
-        "week": 3,
-        "code": "focus_integrity",
-        "title": "第 3 周 · 专注诚实周",
-        "subtitle": "解锁晨间无手机冲刺与休息时 1 秒诚实度微投票",
-        "enabled_modules": ["sleep_guardian", "stretch_coach", "body_metrics", "focus_vote"],
-        "goal_desc": "醒来前 2 小时专注头等舱任务，每次休息诚实投出专注选票",
-    },
-    4: {
-        "week": 4,
-        "code": "values_awakening",
-        "title": "第 4 周 · 价值唤醒周",
-        "subtitle": "在充沛精力之上确立 3 条个人核心信条与周度轻复盘",
-        "enabled_modules": [
-            "sleep_guardian",
-            "stretch_coach",
-            "body_metrics",
-            "focus_vote",
-            "life_creed",
-        ],
-        "goal_desc": "以身心合一的能量确立长期主义信条，完成首月蜕变闭环",
-    },
-}
 
 # 21:50 关掉闭路摄像头·免检入眠引导语（不数数字 + 不向内查岗心跳，外向听夜色）
 HEAVY_SCAN_GUIDE_TEXT = (
@@ -89,20 +45,9 @@ NAP_WAKE_VOICE_SCRIPT = (
     "精神饱满地迎接下午吧。"
 )
 
-AI_PREP_VOICE_SCRIPT = (
-    "现在是晚上七点半，距离八点半脱屏还有一小时。"
-    "请花十分钟和 AI 一起拟好明早六点的无人值守任务清单存入派单舱。"
-    "明早六点起床一键发给 AI 干活，九点半晨峰退去再回来验收成果，今晚和明早都不用你操心动脑。"
-)
-
 BP_RELIEF_PROMPT_VOICE_SCRIPT = (
-    "现在进入护血管减压窗口。建议起身做三分钟循证血管减压操，"
+    "现在进入傍晚护血管减压窗口。建议起身做三分钟循证血管减压操，"
     "温和释放一氧化氮舒张末梢血管，松开太阳穴与后槽牙，给舒张压松绑。"
-)
-
-REVIEW_INBOX_VOICE_SCRIPT = (
-    "早上好，现在是九点半黄金稳态验收时刻。"
-    "你的待人类确认收件箱里有智能体交卷的实物成果等待拍板，点开收件箱即可一眼验收。"
 )
 
 NIGHTWATCH_POWER_VOICE_SCRIPT = (
@@ -117,8 +62,7 @@ XUNXIANG_MASTER_VOICE_SCRIPT = (
 )
 
 DEFAULT_CONFIG = {
-    "schema_version": 10,
-    "current_week": 1,
+    "schema_version": 11,
     "nap": {
         "enabled": True,
         "start_time": "12:45",            # 午后警觉低谷入口，温柔提醒黄金小憩
@@ -127,12 +71,10 @@ DEFAULT_CONFIG = {
         "snooze_minutes": 15,
     },
     "sleep": {
-        "review_reminder_time": "09:30",  # 晨峰退去黄金验收时刻：仅当收件箱有待确认工单时提醒
         "inbox_digest_enabled": True,     # 🐘 驯象人日间批处理巡检：每整 35 分钟检查一次收件箱（有交付物才喊、无货闭嘴）
         "inbox_digest_interval_minutes": 35,
         "inbox_digest_start": "08:30",
         "inbox_digest_end": "20:30",
-        "ai_prep_time": "19:30",          # 节点0：19:30 与 AI 拟好明早 06:00 无人值守任务单（消灭算力空置焦虑）
         "calm_time": "20:30",             # 节点1：服茶氨酸 + 备好明早爬山装备/清桌面
         "bath_time": "21:00",             # 节点2：推荐提前锁屏离桌！去温水洗澡/泡脚+放松爬山肌群
         "wind_down_time": "21:30",        # 节点3：服甘氨酸镁(1~2粒)，手机留客厅，翻纸质书
@@ -141,7 +83,7 @@ DEFAULT_CONFIG = {
         "grace_minutes": 10,              # 准点判定宽限分钟数（22:10 前锁屏均计为准点）
         "curfew_start": "22:30",          # 深夜宵禁开始时间
         "dawn_guard_start": "03:00",      # 黎明防早醒切换点（03:00~06:00 劝回床内观冥想或暖灯翻纸书）
-        "curfew_end": "06:00",            # 黎明禁区结束（06:00 后正式解禁并兑现大象任务）
+        "curfew_end": "06:00",            # 黎明禁区结束（06:00 后正式解禁）
         "curfew_interval_minutes": 10,
         "snooze_minutes": 15,
         "auto_lock_screen": True,
@@ -152,8 +94,7 @@ DEFAULT_CONFIG = {
         "pre_alert_seconds": 30,
         "snooze_minutes": 5,
         "quick_snooze_seconds": 60,
-        "bp_morning_time": "11:15",       # 上午攻坚中段血管减压操加餐提醒点
-        "bp_relief_time": "16:45",        # 傍晚血压小高峰专属 3 分钟血管减压操提醒点
+        "bp_relief_time": "16:45",        # 傍晚血压小高峰专属 3 分钟血管减压操提醒点（上午已融入 35m 轮转）
         "daily_target": 5,
         "idle_pause_seconds": 900,
     },
@@ -176,14 +117,13 @@ DEFAULT_CONFIG = {
     "audio": {
         "bgm_enabled": True,
         "volume": 0.18,
-        "reminder_bgm_path": None,
         "surprise_dir": r"F:\04_影音书库\教程与综合媒体\G_综合媒体\acg歌\04_奇幻史诗RPG",
     },
 }
 
 
 def deep_merge_config(user_cfg: dict) -> dict:
-    """将用户配置与默认配置深度合并（白名单过滤，自动剥离 v2 时代废弃残渣字段）。"""
+    """将用户配置与默认配置深度合并（白名单过滤，自动剥离废弃残渣字段）。"""
     merged = copy.deepcopy(DEFAULT_CONFIG)
     if not isinstance(user_cfg, dict):
         return merged
@@ -208,7 +148,4 @@ def deep_merge_config(user_cfg: dict) -> dict:
         else:
             merged[key] = val
 
-    week = merged.get("current_week", 1)
-    if not isinstance(week, int) or week not in MONTH1_STAGE_META:
-        merged["current_week"] = 1
     return merged

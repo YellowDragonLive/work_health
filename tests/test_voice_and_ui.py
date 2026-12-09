@@ -78,7 +78,7 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
         board.show()
         root.update_idletasks()
         assert board.is_alive()
-        board.win.destroy()
+        board._on_close()
 
         # 2. 测试全屏语音拉伸窗与打卡回调
         finished = []
@@ -96,7 +96,7 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
         )
         s_win.show()
         root.update_idletasks()
-        s_win._complete_stretch()
+        s_win._finish_and_close(completed=True)
         assert finished == [(True, "hip_iliopsoas")]
 
         # 3. 测试 22:00 大象停车场锁屏回调、Shift+Enter 换行不误触锁屏与 dawn_guard 模式渲染
@@ -146,15 +146,8 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
         m_dlg._choose("on_time")
         assert checked == [("2026-12-02", "on_time")]
 
-        # 5. 测试 AI 派单舱多行保存与 11:15/16:45 血管减压操浮窗生命周期
+        # 5. 测试傍晚 16:45 血管减压操浮窗生命周期
         from ui.nap_window import dismiss_active_bp_prompt, show_bp_relief_prompt_toast
-        from ui.sleep_window import open_ai_dispatch_planner
-
-        planner = open_ai_dispatch_planner(parent=root, repo=repo)
-        assert planner.is_alive()
-        planner._insert_template()
-        planner._save_and_close()
-        assert "09:30" in repo.get_ai_dispatch_plan()
 
         bp_started = []
         show_bp_relief_prompt_toast(
@@ -167,8 +160,10 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
         root.update_idletasks()
         dismiss_active_bp_prompt()
     finally:
+        import gc
         voice.shutdown()
         root.destroy()
+        gc.collect()
 
 
 def test_sleep_delta_ambient_audio_isolation_and_loop():
@@ -341,9 +336,6 @@ def test_emergency_reset_daily_limit_and_scheduler_full_reset(tmp_path):
     repo = HabitRepository(
         config_path=str(tmp_path / "cfg.json"),
         habit_path=str(tmp_path / "habit.json"),
-        health_path=str(tmp_path / "health.json"),
-        journal_path=str(tmp_path / "journal.json"),
-        life_game_path=str(tmp_path / "game.json"),
     )
     cfg = repo.load_config()
     cfg["eeg"]["ctrl_port"] = 1

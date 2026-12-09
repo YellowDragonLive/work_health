@@ -13,24 +13,22 @@ def _make_repo(tmp_path) -> HabitRepository:
     return HabitRepository(
         config_path=os.path.join(tmp_path, "config.json"),
         habit_path=os.path.join(tmp_path, "habit_data.json"),
-        health_path=os.path.join(tmp_path, "health_data.json"),
-        journal_path=os.path.join(tmp_path, "journal_data.json"),
-        life_game_path=os.path.join(tmp_path, "life_game.json"),
     )
 
 
 def test_default_config_calibrated_schedule(tmp_path):
     repo = _make_repo(tmp_path)
     cfg = repo.load_config()
-    assert cfg["schema_version"] == 10
-    assert cfg["current_week"] == 1
+    assert cfg["schema_version"] == 11
+    assert "current_week" not in cfg
     assert cfg["nap"]["enabled"] is True
     assert cfg["nap"]["start_time"] == "12:45"
     assert cfg["nap"]["duration_minutes"] == 20
     assert cfg["stretch"]["pre_alert_seconds"] == 30
-    assert cfg["stretch"]["bp_morning_time"] == "11:15"
+    assert "bp_morning_time" not in cfg["stretch"]
     assert cfg["stretch"]["bp_relief_time"] == "16:45"
-    assert cfg["sleep"]["ai_prep_time"] == "19:30"
+    assert "ai_prep_time" not in cfg["sleep"]
+    assert "review_reminder_time" not in cfg["sleep"]
     assert cfg["sleep"]["calm_time"] == "20:30"
     assert cfg["sleep"]["bath_time"] == "21:00"
     assert cfg["sleep"]["wind_down_time"] == "21:30"
@@ -49,19 +47,78 @@ def test_v3_config_migrates_to_v4_sleep_schedule():
         "schema_version": 3,
         "current_week": 1,
         "sleep": {
+            "ai_prep_time": "19:30",
             "wind_down_time": "21:00",
             "target_bedtime": "21:30",
             "curfew_end": "04:30",
         },
     }
     merged = deep_merge_config(old_v3)
-    assert merged["schema_version"] == 10
-    assert merged["sleep"]["ai_prep_time"] == "19:30"
+    assert merged["schema_version"] == 11
+    assert "current_week" not in merged
+    assert "ai_prep_time" not in merged["sleep"]
     assert merged["sleep"]["calm_time"] == "20:30"
     assert merged["sleep"]["bath_time"] == "21:00"
     assert merged["sleep"]["scan_time"] == "21:50"
     assert merged["sleep"]["target_bedtime"] == "22:00"
     assert merged["sleep"]["curfew_end"] == "06:00"
+
+
+def test_v10_config_and_legacy_habit_upgrade_to_v11_cleanly(tmp_path):
+    """回归固化：真实 v10 配置（含退役键与用户自定义音量）无损升至 v11，历史 habit_data 字段完好兼容。"""
+    import json
+
+    cfg_path = tmp_path / "config.json"
+    hab_path = tmp_path / "habit_data.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 10,
+                "current_week": 1,
+                "sleep": {
+                    "review_reminder_time": "09:30",
+                    "ai_prep_time": "19:30",
+                    "target_bedtime": "22:00",
+                },
+                "stretch": {"bp_morning_time": "11:15", "bp_relief_time": "16:45"},
+                "audio": {"volume": 0.3, "reminder_bgm_path": "old.mp3"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    hab_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "days": {
+                    "2026-12-08": {
+                        "sleep": {"review_notified": True, "ai_prep_notified": True, "achieved": True},
+                        "stretch": {"bp_morning_notified": True, "completed_count": 5, "target_count": 5},
+                        "metrics": {"bp_low": 86},
+                        "focus_votes": ["high"],
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    repo = HabitRepository(config_path=str(cfg_path), habit_path=str(hab_path))
+    cfg = repo.load_config()
+    assert cfg["schema_version"] == 11
+    assert cfg["audio"]["volume"] == 0.3
+    assert "current_week" not in cfg
+    assert "ai_prep_time" not in cfg["sleep"]
+    assert "review_reminder_time" not in cfg["sleep"]
+    assert "bp_morning_time" not in cfg["stretch"]
+    assert "reminder_bgm_path" not in cfg["audio"]
+
+    rec = repo.get_day_record("2026-12-08", cfg)
+    assert rec["metrics"] == {"bp_low": 86}
+    assert rec["focus_votes"] == ["high"]
+    summary = repo.get_recent_summary(days_count=3, now=datetime(2026, 12, 9, 10, 0))
+    assert summary["dual_achieved_days"] == 1
 
 
 def test_logical_date_0600_boundary():
@@ -202,8 +259,8 @@ def test_scheduler_four_stage_sleep_dawn_guard_and_elephant_redemption(tmp_path)
     assert repo.get_day_record("2026-12-03")["sleep"]["achieved"] is True
 
 
-def test_ai_dispatch_1930_to_0600_and_dual_bp_relief_prompts(tmp_path):
-    """验证 11:15 / 16:45 双时段血管减压操提醒 + 19:30 AI 备单 + 次日 06:00 多行指令完整兑现。"""
+def test_evening_bp_relief_prompt_no_redundant_1115_or_1930_noise(tmp_path):
+    """验证减法精简：上午 11:15 与 19:30 不再冗余打扰；16:45 傍晚血压小高峰精准提醒并轮转；睡前寄存念头次日 06:00 完整带回。"""
     repo = _make_repo(tmp_path)
     events = []
     cur_dt = [datetime(2026, 12, 7, 11, 20, 0)]
@@ -218,12 +275,11 @@ def test_ai_dispatch_1930_to_0600_and_dual_bp_relief_prompts(tmp_path):
         eeg_listener=EegSentinelListener(enabled=False),
     )
 
-    # 1. 上午 11:20 触发第一轮血管减压操加餐提醒 (BP_RELIEF_PROMPT)
+    # 1. 上午 11:20 不再额外弹窗打断（常规 35m 轮转已含 50% 减压操）
     sched.tick(1.0)
-    assert events[-1][0] == "BP_RELIEF_PROMPT"
-    assert events[-1][1]["bp_relief_time"] == "11:15"
+    assert [e for e in events if e[0] == "BP_RELIEF_PROMPT"] == []
 
-    # 用户点击专享减压操并完成：不打乱常规 _routine_cursor 序列，且 _bp_relief_cursor 轮转至下一套
+    # 手动触发专享减压操仍正常轮转且不打乱常规 _routine_cursor 序列
     orig_cursor = sched._routine_cursor
     sched.trigger_bp_relief_now()
     assert events[-1][0] == "STRETCH_SESSION"
@@ -232,7 +288,7 @@ def test_ai_dispatch_1930_to_0600_and_dual_bp_relief_prompts(tmp_path):
     assert sched._routine_cursor == orig_cursor
     assert sched._bp_relief_cursor == 1
 
-    # 2. 傍晚 16:50（首 tick 消化跨时段墙钟休眠断层，次 tick 正常触发第二轮血管减压操提醒）
+    # 2. 傍晚 16:50（首 tick 消化跨时段墙钟休眠断层，次 tick 正常触发傍晚血压小高峰提醒）
     cur_dt[0] = datetime(2026, 12, 7, 16, 50, 0)
     sched.tick(1.0)
     sched.tick(1.0)
@@ -243,22 +299,19 @@ def test_ai_dispatch_1930_to_0600_and_dual_bp_relief_prompts(tmp_path):
     assert second_bp_id != first_bp_id
     sched.on_stretch_finished(True, second_bp_id)
 
-    # 3. 晚上 19:35 触发 AI 无人值守备单提醒 (SLEEP_AI_PREP)
+    # 3. 晚上 19:35 不再弹出已退场的旧版手写派单舱提醒
     cur_dt[0] = datetime(2026, 12, 7, 19, 35, 0)
     sched.tick(1.0)
-    assert events[-1][0] == "SLEEP_AI_PREP"
-    assert events[-1][1]["ai_prep_time"] == "19:30"
+    assert [e for e in events if e[0] == "SLEEP_AI_PREP"] == []
 
-    # 用户保存多行 AI 任务清单（即使当晚提前离开电脑未点 22:00 锁屏按钮，明早 06:00 也能正常兑现）
-    plan_multiline = "1. 跑全量回归单测\n2. 审计边界竞态并输出报告"
-    repo.save_ai_dispatch_plan(plan_multiline, now=cur_dt[0])
-
-    # 4. 次日清晨 06:05 起床 -> 弹出晨起卡片完整带回多行 AI 派单指令
+    # 4. 睡前锁屏寄存念头 -> 次日清晨 06:05 起床在晨起卡片完整带回
+    note = "明早先散步，再按 35m 节拍收验收台"
+    repo.record_bedtime_lock(elephant_note=note, now=datetime(2026, 12, 7, 22, 0, 0))
     cur_dt[0] = datetime(2026, 12, 8, 6, 5, 0)
     sched.tick(1.0)
     assert events[-1][0] == "MORNING_CHECKIN"
     assert events[-1][1]["sleep_date"] == "2026-12-07"
-    assert events[-1][1]["elephant_note"] == plan_multiline
+    assert events[-1][1]["elephant_note"] == note
 
 
 def test_dedicated_bp_relief_snooze_60s_resumes_bp_relief_not_regular_stretch(tmp_path):

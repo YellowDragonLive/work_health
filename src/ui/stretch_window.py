@@ -122,7 +122,7 @@ class StretchSessionWindow:
 
         tk.Label(
             bar,
-            text="🌿 第 1 周 · 生理筑基   |   爬山互补 · 久坐语音松解",
+            text="🌿 Work Health   |   爬山互补 · 久坐语音松解",
             font=F.H3,
             fg=C.ACCENT_BRIGHT,
             bg=C.BG_ROOT,
@@ -863,9 +863,6 @@ class StretchSessionWindow:
             if not self._muted_this_round:
                 self.voice.speak("休息时间结束。检测到期间仍在操作键鼠，本次未自动点亮勋章。")
             self._timer_job = self.win.after(3500, lambda: self._finish_and_close(completed=False, preserve_voice=True))
-
-    def _complete_stretch(self) -> None:
-        self._finish_and_close(completed=True)
 
     def _finish_and_close(self, completed: bool, preserve_voice: bool = False) -> None:
         if self._closed:

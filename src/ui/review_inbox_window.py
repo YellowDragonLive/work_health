@@ -1,4 +1,4 @@
-"""守夜人工单中心：待人类确认收件箱 + 09:30 验收提醒卡 + 60s 电源倒计时取消条。"""
+"""守夜人&驯象人工单中心：待人类确认收件箱 + 每整 35m 巡检提醒卡 + 60s 电源倒计时取消条。"""
 
 import os
 import subprocess
@@ -7,7 +7,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.config import (
     NIGHTWATCH_POWER_VOICE_SCRIPT,
-    REVIEW_INBOX_VOICE_SCRIPT,
     XUNXIANG_MASTER_MINUTES,
     XUNXIANG_MASTER_TIMER_ID,
     XUNXIANG_MASTER_VOICE_SCRIPT,
@@ -158,10 +157,9 @@ def show_review_inbox_toast(
     top_titles: List[str],
     voice: VoiceAnnouncer,
     on_open_inbox: Callable[[], None],
-    is_digest: bool = False,
     interval_minutes: int = 35,
 ) -> None:
-    """09:30 黄金验收或每整 35 分钟驯象人批处理巡检提醒卡（仅在存在 pending 交付物时触发）。"""
+    """每整 35 分钟驯象人收件箱批处理巡检提醒卡（仅在存在 pending 交付物时触发）。"""
     global _active_review_toast, _active_review_speak_job, _active_review_autodismiss_job
     if _active_review_toast is not None:
         voice.stop()
@@ -183,11 +181,7 @@ def show_review_inbox_toast(
     top_row = tk.Frame(inner, bg=C.BG_CARD)
     top_row.pack(fill=tk.X)
 
-    header_text = (
-        f"🐘 {review_time} 驯象人巡检 · {pending_count} 项交付物待批阅（总台{XUNXIANG_MASTER_MINUTES}m）"
-        if is_digest
-        else f"📥 {review_time} 黄金验收时刻 · {pending_count} 项 Agent 成果等你拍板"
-    )
+    header_text = f"🐘 {review_time} 驯象人巡检 · {pending_count} 项交付物待批阅（总台{XUNXIANG_MASTER_MINUTES}m）"
     tk.Label(
         top_row,
         text=header_text,
@@ -248,7 +242,7 @@ def show_review_inbox_toast(
 
     tk.Button(
         btn_row,
-        text=f"⏰ 下个 {interval_minutes}m 再喊" if is_digest else "稍后在看板查看",
+        text=f"⏰ 下个 {interval_minutes}m 再喊",
         command=_close_quiet,
         font=F.SMALL,
         fg=C.FG_MUTED,
@@ -259,28 +253,25 @@ def show_review_inbox_toast(
         cursor="hand2",
     ).pack(side=tk.RIGHT)
 
-    if is_digest:
-        play_gentle_chime_async()
-        digest_speech = (
-            f"工作确认节拍到了，收件箱里有 {pending_count} 项新交付物待批阅，"
-            f"点开收件箱将自动开启总台{XUNXIANG_MASTER_MINUTES}分钟批阅发包沙漏。"
-        )
+    play_gentle_chime_async()
+    digest_speech = (
+        f"工作确认节拍到了，收件箱里有 {pending_count} 项新交付物待批阅，"
+        f"点开收件箱将自动开启总台{XUNXIANG_MASTER_MINUTES}分钟批阅发包沙漏。"
+    )
 
-        def _speak_digest() -> None:
-            global _active_review_speak_job
-            _active_review_speak_job = None
-            try:
-                if _active_review_toast is toast and toast.winfo_exists():
-                    voice.speak(digest_speech, rate_override=-1)
-            except tk.TclError:
-                pass
-
+    def _speak_digest() -> None:
+        global _active_review_speak_job
+        _active_review_speak_job = None
         try:
-            _active_review_speak_job = toast.after(340, _speak_digest)
+            if _active_review_toast is toast and toast.winfo_exists():
+                voice.speak(digest_speech, rate_override=-1)
         except tk.TclError:
             pass
-    else:
-        voice.speak(REVIEW_INBOX_VOICE_SCRIPT, rate_override=-1)
+
+    try:
+        _active_review_speak_job = toast.after(340, _speak_digest)
+    except tk.TclError:
+        pass
 
     def _auto_dismiss() -> None:
         global _active_review_autodismiss_job

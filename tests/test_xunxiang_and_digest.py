@@ -158,7 +158,6 @@ def test_digest_toast_ui_instantiates_and_dismisses_cleanly():
             top_titles=["[work_health] 驯象人验收台"],
             voice=voice,
             on_open_inbox=lambda: opened.append(True),
-            is_digest=True,
             interval_minutes=35,
         )
         dismiss_active_review_toast()
@@ -379,6 +378,12 @@ def test_work_health_app_tray_menu_syncs_on_external_cli_change(tmp_path):
         app._poll_external_tray_sync()
         assert fake_tray.updates == 2
         assert "开启总台" in app._format_xunxiang_timer_label()
+
+        # 验证瘦身后托盘主菜单严格精简为 ≤ 10 项非分隔项 + 折叠高级设置子菜单
+        menu = app._build_tray_menu()
+        top_items = [it for it in menu.items if it.text != "- - - -" and it.text]
+        assert len(top_items) <= 10
+        assert any("音频与高级设置" in str(it.text) and it.submenu is not None for it in top_items)
     finally:
         app.scheduler.stop()
         app.voice.shutdown()

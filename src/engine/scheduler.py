@@ -1,10 +1,10 @@
-"""双轨生理节律调度引擎：AI 错峰异步协同 × 四阶驯象睡眠守护机 × 久坐与血管减压状态机。
+"""双轨生理节律调度引擎：驯象人每整 35m 收件箱巡检 × 四阶驯象睡眠守护机 × 久坐与血管减压状态机。
 
 全天护血管与 AI 协同生理时间轴：
-- 06:00 后 (MORNING_CHECKIN): 黎明解禁，校准昨夜脱屏上床时间 + 一键复制昨晚拟好的 AI 派单指令（去晨峰散步，09:30 回来验收）。
-- 11:15 & 16:45 (BP_RELIEF) : 上午攻坚中段与傍晚血压小高峰双时段主动提醒 3 分钟循证血管减压操（常规 35m 轮转亦含 50% 减压操）。
+- 06:00 后 (MORNING_CHECKIN): 黎明解禁，校准昨夜脱屏上床时间。
+- 08:30~20:30 (INBOX_DIGEST): 每整 35 分钟巡检待确认收件箱（有交付物才轻声喊，空箱彻底闭嘴）。
 - 12:45~13:55 (NAP_PROMPT)  : 午后黄金 20 分钟 Power Nap 柔和邀请 + 午间随餐 Q10/牛磺酸提醒。
-- 19:30 (SLEEP_AI_PREP)     : 脱屏前 1 小时与 AI 拟好明早 06:00 无人值守任务清单存入派单舱，消灭算力空置焦虑。
+- 16:45 (BP_RELIEF_PROMPT)  : 傍晚血压小高峰专属 3 分钟循证血管减压操邀请（日间常规 35m 轮转亦含 50% 减压操）。
 - 20:30 (SLEEP_CALM)        : 服用 1 粒茶氨酸，启动「新奇盲盒宵禁」，备好明早装备。
 - 21:00 (SLEEP_BATH)        : 温水洗浴/泡脚 + 自动开启低音量 Delta 颂钵声学锚点。
 - 21:30 (SLEEP_WIND_DOWN)   : 服用甘氨酸镁 1~2 粒，手机移出卧室，暖灯翻纸质书。
@@ -150,10 +150,8 @@ class HealthScheduler:
         self._pre_alert_sent_for_cycle: bool = False
         self._morning_prompted_for_date: Optional[str] = None
         self._last_job_poll_mono: float = -999.0
-        self._last_review_poll_mono: float = -999.0
         self._last_memo_poll_mono: float = -999.0
         self._last_inbox_digest_slot: Optional[str] = None
-        self._last_review_prompt_at: Optional[datetime] = None
         self._cached_job_counts: Dict[str, int] = {"running": 0, "pending": 0}
         self._cached_jobs_sig: Optional[Tuple[int, int]] = None
         self._cached_memos_active: int = 0
@@ -222,7 +220,6 @@ class HealthScheduler:
                 "memos_active": self._get_memo_count_cached_locked(),
                 "target_bedtime": sleep_cfg["target_bedtime"],
                 "curfew_end": sleep_cfg["curfew_end"],
-                "current_week": self.cfg.get("current_week", 1),
                 "eeg": self.eeg_listener.get_live_status(),
             }
 
@@ -401,12 +398,6 @@ class HealthScheduler:
         if slot_key == self._last_inbox_digest_slot:
             return
         self._last_inbox_digest_slot = slot_key
-        # 若 09:30 刚触发过黄金验收提醒（15 分钟内），跳过紧邻的 09:40 巡检防重复播报
-        if (
-            self._last_review_prompt_at is not None
-            and 0.0 <= (now - self._last_review_prompt_at).total_seconds() < 900.0
-        ):
-            return
         if not os.path.exists(self.job_repo.filepath):
             return
         try:
@@ -524,7 +515,6 @@ class HealthScheduler:
 
             sleep_cfg = self.cfg["sleep"]
             cur_time = now.time()
-            ai_prep_t = parse_hhmm(sleep_cfg.get("ai_prep_time", "19:30"), dt_time(19, 30))
             calm_t = parse_hhmm(sleep_cfg.get("calm_time", "20:30"), dt_time(20, 30))
             bath_t = parse_hhmm(sleep_cfg.get("bath_time", "21:00"), dt_time(21, 0))
             wind_down_t = parse_hhmm(sleep_cfg.get("wind_down_time", "21:30"), dt_time(21, 30))
@@ -537,7 +527,7 @@ class HealthScheduler:
             logical_date = get_logical_date_str(now, sleep_cfg["curfew_end"])
             day_rec = self.repo.get_day_record(logical_date, self.cfg)
 
-            # 2. 06:00 解禁后的晨起真实睡眠确认 + 兑现昨晚寄存的大象头等舱任务
+            # 2. 06:00 解禁后的晨起真实睡眠确认
             pending_info = self.repo.needs_morning_checkin(now)
             if pending_info and self._morning_prompted_for_date != pending_info["sleep_date"]:
                 self._morning_prompted_for_date = pending_info["sleep_date"]
@@ -552,34 +542,6 @@ class HealthScheduler:
                     },
                 )
                 return
-
-            # 2.2 09:30 晨峰退去黄金验收窗：按 10s 节流检查，仅当待确认收件箱存在 pending/stale 工单时温柔提醒 1 次
-            review_t = parse_hhmm(sleep_cfg.get("review_reminder_time", "09:30"), dt_time(9, 30))
-            if (
-                not skip_work_tick
-                and is_time_in_window(cur_time, review_t, dt_time(11, 30))
-                and not day_rec["sleep"].get("review_notified", False)
-                and os.path.exists(self.job_repo.filepath)
-                and (self.mono_fn() - self._last_review_poll_mono) >= 10.0
-            ):
-                self._last_review_poll_mono = self.mono_fn()
-                grouped_jobs = self.job_repo.list_jobs(now=now)
-                pending_jobs = grouped_jobs.get("pending", [])
-                if pending_jobs:
-                    self.repo.mark_review_notified(logical_date)
-                    self._last_review_prompt_at = now
-                    self.ui_dispatcher(
-                        "REVIEW_INBOX_PROMPT",
-                        {
-                            "review_time": sleep_cfg.get("review_reminder_time", "09:30"),
-                            "pending_count": len(pending_jobs),
-                            "running_count": len(grouped_jobs.get("running", [])),
-                            "top_titles": [
-                                f"[{j.get('project', '')}] {j.get('title', '')}"
-                                for j in pending_jobs[:3]
-                            ],
-                        },
-                    )
 
             # 2.5 午后黄金小憩护航窗（12:45 ~ 13:55，不强行全屏打断，温柔浮窗邀请 20 分钟 Power Nap）
             nap_cfg = self.cfg.get("nap", {})
@@ -615,7 +577,6 @@ class HealthScheduler:
             in_wind_down = is_time_in_window(cur_time, wind_down_t, scan_t)
             in_bath = is_time_in_window(cur_time, bath_t, wind_down_t)
             in_calm = is_time_in_window(cur_time, calm_t, bath_t)
-            in_ai_prep = is_time_in_window(cur_time, ai_prep_t, calm_t)
 
             if in_dawn_guard or in_night_curfew or in_bedtime:
                 if self._sleep_suppress_until is None or now >= self._sleep_suppress_until:
@@ -690,18 +651,6 @@ class HealthScheduler:
                         },
                     )
 
-            elif in_ai_prep:
-                if not day_rec["sleep"].get("ai_prep_notified", False):
-                    self.repo.mark_ai_prep_notified(logical_date)
-                    self.ui_dispatcher(
-                        "SLEEP_AI_PREP",
-                        {
-                            "ai_prep_time": sleep_cfg.get("ai_prep_time", "19:30"),
-                            "calm_time": sleep_cfg.get("calm_time", "20:30"),
-                            "existing_plan": str(day_rec["sleep"].get("elephant_note", "") or ""),
-                        },
-                    )
-
             # 4. 日间脑电哨兵热反应联动 + 久坐语音拉伸倒计时
             eeg_status = self.eeg_listener.get_live_status()
 
@@ -758,16 +707,7 @@ class HealthScheduler:
                 self._flow_deferred_sec = 0.0
                 self._pause_wait_sec = 0.0
 
-            # 4.5 上午攻坚中段（11:15~12:10）与傍晚血压小高峰（16:45~17:50）双时段循证血管减压操柔和提醒
-            bp_morning_str = str(self.cfg["stretch"].get("bp_morning_time", "11:15"))
-            bp_morning_t = parse_hhmm(bp_morning_str, dt_time(11, 15))
-            bp_morning_end_dt = datetime.combine(now.date(), bp_morning_t) + timedelta(minutes=55)
-            bp_morning_end_t = (
-                dt_time(23, 59)
-                if bp_morning_end_dt.date() != now.date()
-                else bp_morning_end_dt.time()
-            )
-
+            # 4.5 傍晚血压小高峰（16:45~17:50）专属循证血管减压操柔和提醒（上午已融入 35m 常规 50% 减压轮转）
             bp_relief_str = str(self.cfg["stretch"].get("bp_relief_time", "16:45"))
             bp_relief_t = parse_hhmm(bp_relief_str, dt_time(16, 45))
             bp_window_end_dt = datetime.combine(now.date(), bp_relief_t) + timedelta(minutes=65)
@@ -776,33 +716,20 @@ class HealthScheduler:
                 if bp_window_end_dt.date() != now.date()
                 else bp_window_end_dt.time()
             )
-            if self.work_remaining_sec > 60.0:
-                if (
-                    is_time_in_window(cur_time, bp_morning_t, bp_morning_end_t)
-                    and not day_rec["stretch"].get("bp_morning_notified", False)
-                ):
-                    self.repo.mark_bp_morning_notified(logical_date)
-                    next_bp_routine = get_bp_relief_routine(self._bp_relief_cursor)
-                    self.ui_dispatcher(
-                        "BP_RELIEF_PROMPT",
-                        {
-                            "bp_relief_time": bp_morning_str,
-                            "routine_title": next_bp_routine.get("title", "血管减压操"),
-                        },
-                    )
-                elif (
-                    is_time_in_window(cur_time, bp_relief_t, bp_window_end_t)
-                    and not day_rec["stretch"].get("bp_relief_notified", False)
-                ):
-                    self.repo.mark_bp_relief_notified(logical_date)
-                    next_bp_routine = get_bp_relief_routine(self._bp_relief_cursor)
-                    self.ui_dispatcher(
-                        "BP_RELIEF_PROMPT",
-                        {
-                            "bp_relief_time": bp_relief_str,
-                            "routine_title": next_bp_routine.get("title", "血管减压操"),
-                        },
-                    )
+            if (
+                self.work_remaining_sec > 60.0
+                and is_time_in_window(cur_time, bp_relief_t, bp_window_end_t)
+                and not day_rec["stretch"].get("bp_relief_notified", False)
+            ):
+                self.repo.mark_bp_relief_notified(logical_date)
+                next_bp_routine = get_bp_relief_routine(self._bp_relief_cursor)
+                self.ui_dispatcher(
+                    "BP_RELIEF_PROMPT",
+                    {
+                        "bp_relief_time": bp_relief_str,
+                        "routine_title": next_bp_routine.get("title", "血管减压操"),
+                    },
+                )
 
             prev_rem = self.work_remaining_sec
             self.work_remaining_sec -= elapsed_sec
@@ -1019,19 +946,10 @@ class HealthScheduler:
             self._trigger_stretch_locked(day_rec)
 
     def _mark_bp_slot_for_time_locked(self, now: datetime, logical_date: str) -> None:
-        """仅当处于配置的上午/傍晚减压提醒窗口邻域（提前 25 分钟至窗口结束）时标记对应时段已执行，
+        """仅当处于傍晚减压提醒窗口邻域（提前 25 分钟至窗口结束）时标记傍晚时段已执行，
         避免下午 14:10 常规轮转做了一套减压操就提前吞掉 16:45 傍晚血压小高峰的专享加餐提醒。
         """
         cur_t = now.time()
-        bp_morning_t = parse_hhmm(str(self.cfg["stretch"].get("bp_morning_time", "11:15")), dt_time(11, 15))
-        m_start_dt = datetime.combine(now.date(), bp_morning_t) - timedelta(minutes=25)
-        m_end_dt = datetime.combine(now.date(), bp_morning_t) + timedelta(minutes=55)
-        m_start_t = dt_time(0, 0) if m_start_dt.date() != now.date() else m_start_dt.time()
-        m_end_t = dt_time(23, 59) if m_end_dt.date() != now.date() else m_end_dt.time()
-        if is_time_in_window(cur_t, m_start_t, m_end_t):
-            self.repo.mark_bp_morning_notified(logical_date)
-            return
-
         bp_relief_t = parse_hhmm(str(self.cfg["stretch"].get("bp_relief_time", "16:45")), dt_time(16, 45))
         e_start_dt = datetime.combine(now.date(), bp_relief_t) - timedelta(minutes=25)
         e_end_dt = datetime.combine(now.date(), bp_relief_t) + timedelta(minutes=65)

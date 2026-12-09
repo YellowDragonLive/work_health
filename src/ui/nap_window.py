@@ -321,7 +321,7 @@ def show_bp_relief_prompt_toast(
     voice: VoiceAnnouncer,
     on_start_bp_relief: Callable[[], None],
 ) -> None:
-    """11:15 & 16:45 全天护血管加餐：3 分钟循证血管减压操（靠墙浅蹲/迷走握拳/太阳穴共振/扩胸抖动）柔和邀请卡。"""
+    """傍晚 16:45 护血管加餐：3 分钟循证血管减压操（靠墙浅蹲/迷走握拳/太阳穴共振/扩胸抖动）柔和邀请卡。"""
     global _active_bp_prompt
     dismiss_active_bp_prompt()
 
@@ -448,7 +448,6 @@ class NapSessionWindow:
         self.win: Optional[tk.Toplevel] = None
         self._closed = False
         self._ambient_on = True
-        self._muted_voice = False
         self._timer_job: Optional[str] = None
         self._ambient_faded = False
         self._meditation_active = False
@@ -657,8 +656,7 @@ class NapSessionWindow:
                 text="✨ 二十分钟黄金午休完成！轻轻伸展双肩，即将满血恢复下午工作…",
                 fg=NP.INDIGO_SOFT,
             )
-            if not self._muted_voice:
-                self.voice.speak(NAP_WAKE_VOICE_SCRIPT, rate_override=-1)
+            self.voice.speak(NAP_WAKE_VOICE_SCRIPT, rate_override=-1)
             dur_mins = max(1, int(round(self.total_sec / 60.0)))
             self._timer_job = self.win.after(4200, lambda: self._finish(completed=True, actual_minutes=dur_mins))
             return
