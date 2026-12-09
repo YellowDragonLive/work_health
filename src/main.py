@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw
 
 from core.config import ASSETS_DIR, HEAVY_SCAN_VOICE_SCRIPT
 from core.media import BgmPlayer, VoiceAnnouncer
+from core.meditation_player import MeditationBlindBoxPlayer
 from core.runtime import (
     acquire_singleton_socket,
     hide_console_if_needed,
@@ -27,6 +28,10 @@ from core.runtime import (
 )
 from core.store import HabitRepository, repo
 from engine.scheduler import HealthScheduler
+from ui.memo_window import (
+    open_voice_memo_manager,
+    show_voice_memo_toast,
+)
 from ui.nap_window import (
     NapSessionWindow,
     dismiss_active_bp_prompt,
@@ -83,6 +88,7 @@ class WorkHealthApp:
         )
         # 广播级语音闪避接线：语音教练开口瞬间平滑压低背景原声/颂钵，播毕自动丝滑回升
         self.voice.set_speaking_callback(self.bgm.set_ducked)
+        self.meditation = MeditationBlindBoxPlayer()
 
         self.scheduler = HealthScheduler(
             repository=self.repo,
@@ -147,6 +153,16 @@ class WorkHealthApp:
         except Exception:
             return "📥 待人类确认收件箱"
 
+    def _format_memo_menu_label(self, _item: Any = None) -> str:
+        try:
+            snap = self.scheduler.get_status_snapshot()
+            cnt = int(snap.get("memos_active", 0))
+            if cnt > 0:
+                return f"⏰ 语音定时备忘 ({cnt} 条待响)"
+            return "⏰ 语音定时备忘 (空)"
+        except Exception:
+            return "⏰ 语音定时备忘"
+
     def _toggle_voice(self, _icon: Any, _item: Any) -> None:
         cfg = self.repo.load_config()
         new_state = not bool(cfg.get("voice", {}).get("enabled", True))
@@ -179,6 +195,14 @@ class WorkHealthApp:
         else:
             self.bgm.play_sleep_ambient_loop(auto_stop_minutes=75)
 
+    def _toggle_meditation_blindbox(self, _icon: Any = None, _item: Any = None) -> None:
+        if self.meditation.is_playing():
+            self.meditation.stop(fade_ms=1200)
+            return
+        track = self.meditation.play_random(context="manual")
+        if track is None:
+            self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
+
     def _toggle_autostart(self, _icon: Any, _item: Any) -> None:
         set_autostart(not is_autostart_enabled())
 
@@ -208,6 +232,10 @@ class WorkHealthApp:
                 lambda _i, _m: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
             ),
             pystray.MenuItem(
+                self._format_memo_menu_label,
+                lambda _i, _m: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
+            ),
+            pystray.MenuItem(
                 "😴 开启 20 分钟黄金午休 (Power Nap)",
                 lambda _i, _m: self.scheduler.trigger_nap_now(),
             ),
@@ -216,8 +244,9 @@ class WorkHealthApp:
                 lambda _i, _m: self.scheduler.trigger_bedtime_preview(),
             ),
             pystray.MenuItem(
-                "🎧 播报睡前「沉重感扫描」引导",
-                lambda _i, _m: self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2),
+                "🌌 随机播放助眠冥想 (4套盲盒 · 脑电选优)",
+                self._toggle_meditation_blindbox,
+                checked=lambda _item: self.meditation.is_playing(),
             ),
             pystray.MenuItem(
                 "🔔 晚间 Delta 颂钵助眠音 (21:00自动循环)",
@@ -282,6 +311,26 @@ class WorkHealthApp:
                 on_trigger_bp_relief=self.scheduler.trigger_bp_relief_now,
                 on_open_ai_planner=lambda: self.enqueue_ui_event("OPEN_AI_PLANNER", {}),
                 on_open_review_inbox=lambda: self.enqueue_ui_event("OPEN_REVIEW_INBOX", {}),
+                on_open_memo_manager=lambda: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
+                on_play_meditation=self._toggle_meditation_blindbox,
+            )
+
+        elif event_type == "OPEN_MEMO_MANAGER":
+            open_voice_memo_manager(
+                parent=self.tk_root,
+                memo_repo=self.scheduler.memo_repo,
+                voice=self.voice,
+                on_changed=refresh_active_dashboard_if_open,
+            )
+
+        elif event_type == "VOICE_MEMO_ALERT":
+            show_voice_memo_toast(
+                parent=self.tk_root,
+                memos=list(payload.get("memos", [])),
+                voice=self.voice,
+                memo_repo=self.scheduler.memo_repo,
+                on_changed=refresh_active_dashboard_if_open,
+                on_open_manager=lambda: self.enqueue_ui_event("OPEN_MEMO_MANAGER", {}),
             )
 
         elif event_type == "OPEN_REVIEW_INBOX":
@@ -376,6 +425,7 @@ class WorkHealthApp:
                     voice=self.voice,
                     bgm=self.bgm,
                     on_finish=self.scheduler.on_nap_finished,
+                    meditation_player=self.meditation,
                 )
                 nap_win.show()
             except Exception:
@@ -441,12 +491,14 @@ class WorkHealthApp:
             )
 
         elif event_type == "SLEEP_SCAN":
+            chosen = self.meditation.play_random(context="sleep") if self.meditation.list_tracks() else None
             show_scan_toast(
                 parent=self.tk_root,
                 scan_time=payload["scan_time"],
                 target_bedtime=payload["target_bedtime"],
                 voice=self.voice,
                 on_early_lock=self.scheduler.trigger_bedtime_preview,
+                custom_track_name=chosen.get("name") if chosen else None,
             )
 
         elif event_type == "SLEEP_BEDTIME":
@@ -504,6 +556,7 @@ class WorkHealthApp:
         logging.info("用户请求退出 Work Health v3.0")
         self.scheduler.stop()
         self.voice.shutdown()
+        self.meditation.stop(fade_ms=200)
         self.bgm.stop()
         icon.stop()
         self.enqueue_ui_event("QUIT_APP", {})

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "tracks": [
+    {
+      "id": "track_e_cinematic_rain_cosmos_20m",
+      "name": "雨夜山居与沧海深空 · 20m电影级沉浸助眠",
+      "mechanism": "cinematic_4act_awe_shuffle",
+      "filename": "track_e_cinematic_rain_cosmos_20m.mp3",
+      "duration_sec": 1368.0,
+      "clauses": 79
+    },
+    {
+      "id": "track_a_cosmic_dust",
+      "name": "沧海一粟 · 深空拉远",
+      "mechanism": "awe_decentering",
+      "filename": "track_a_cosmic_dust.mp3",
+      "duration_sec": 286.5,
+      "clauses": 20
+    },
+    {
+      "id": "track_b_mountain_sea",
+      "name": "深山云海 · 远观潮汐",
+      "mechanism": "nature_distance",
+      "filename": "track_b_mountain_sea.mp3",
+      "duration_sec": 278.3,
+      "clauses": 19
+    },
+    {
+      "id": "track_c_cognitive_shuffle",
+      "name": "温柔认知洗牌 · 零逻辑微画面",
+      "mechanism": "cognitive_shuffling",
+      "filename": "track_c_cognitive_shuffle.mp3",
+      "duration_sec": 318.5,
+      "clauses": 24
+    },
+    {
+      "id": "track_d_minimal_handoff",
+      "name": "极简交班 · 超长留白对照组",
+      "mechanism": "ultra_minimal_silence",
+      "filename": "track_d_minimal_handoff.mp3",
+      "duration_sec": 277.0,
+      "clauses": 10
+    }
+  ]
+}

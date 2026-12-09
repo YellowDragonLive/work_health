@@ -489,17 +489,27 @@ def show_scan_toast(
     target_bedtime: str,
     voice: VoiceAnnouncer,
     on_early_lock: Optional[Callable[[], None]] = None,
+    custom_track_name: Optional[str] = None,
 ) -> None:
-    """21:50 节点 4：关灯沉重感扫描引导语（停掉数数，慢语速催眠播报）。"""
-    voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
+    """21:50 节点 4：关灯入眠引导（优先使用 ojousama 随机助眠冥想盲盒，避免与系统 TTS 重叠）。"""
+    if custom_track_name:
+        body = (
+            f"🌌 正在为你播放盲盒冥想：《{custom_track_name}》\n"
+            "不扫描身体、不查岗心跳与睡意——把世界交还给宇宙，安心关灯下班。"
+        )
+        on_dismiss = None
+    else:
+        voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
+        body = "关灯躺平，不数数、不查岗心跳与睡意！把耳朵放向窗外夜色，任由身体像暖沙陷进床垫。"
+        on_dismiss = voice.stop
     _show_corner_toast(
         parent=parent,
         border_color="#f59e0b",
-        title=f"🛌 {scan_time} 脱屏第4步 · 拔掉摄像头电源（免检入眠）",
-        body_text="关灯躺平，不数数、不查岗心跳与睡意！把耳朵放向窗外夜色，默念「只是随机生化副产物，保安下班了」，任由身体像暖沙陷进床垫。",
+        title=f"🛌 {scan_time} 脱屏第4步 · 退回寂静（免检入眠）",
+        body_text=body,
         early_lock_label=f"🌙 现在锁屏关灯上床（迎合 {target_bedtime} 睡意）",
         on_early_lock=on_early_lock,
-        on_dismiss=voice.stop,
+        on_dismiss=on_dismiss,
         duration_ms=28000,
     )
 

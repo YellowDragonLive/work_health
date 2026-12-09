@@ -27,6 +27,7 @@ from core.eeg_bridge import (
     send_jitai_ack_break_async,
 )
 from core.job_store import AgentJobRepository
+from core.memo_store import VoiceMemoRepository
 from core.runtime import get_idle_seconds, is_workstation_locked
 from core.store import HabitRepository, get_logical_date_str, parse_hhmm
 from core.stretches import (
@@ -58,15 +59,20 @@ class HealthScheduler:
         eeg_listener: Optional[EegSentinelListener] = None,
         mono_fn: Callable[[], float] = time.monotonic,
         job_repository: Optional[AgentJobRepository] = None,
+        memo_repository: Optional[VoiceMemoRepository] = None,
         power_launcher: Optional[Callable[[str, int, float], bool]] = None,
     ):
         self.repo = repository
+        hab_dir = os.path.dirname(os.path.abspath(repository.habit_store.filepath))
         if job_repository is not None:
             self.job_repo = job_repository
         else:
             # 自动与 HabitRepository 所在目录保持同源隔离（正式运行为根目录 agent_jobs.json，单测自动隔离在 tmp_path）
-            hab_dir = os.path.dirname(os.path.abspath(repository.habit_store.filepath))
             self.job_repo = AgentJobRepository(filepath=os.path.join(hab_dir, "agent_jobs.json"))
+        if memo_repository is not None:
+            self.memo_repo = memo_repository
+        else:
+            self.memo_repo = VoiceMemoRepository(filepath=os.path.join(hab_dir, "voice_memos.json"))
         self.power_launcher = power_launcher or self._launch_safe_power_off
         self.ui_dispatcher = ui_dispatcher
         self.test_mode = test_mode
@@ -115,8 +121,11 @@ class HealthScheduler:
         self._morning_prompted_for_date: Optional[str] = None
         self._last_job_poll_mono: float = -999.0
         self._last_review_poll_mono: float = -999.0
+        self._last_memo_poll_mono: float = -999.0
         self._cached_job_counts: Dict[str, int] = {"running": 0, "pending": 0}
         self._cached_jobs_mtime: float = -1.0
+        self._cached_memos_active: int = 0
+        self._cached_memos_mtime: float = -1.0
 
         today_str = get_logical_date_str(self.clock_fn(), self.cfg["sleep"]["curfew_end"])
         today_rec = self.repo.get_day_record(today_str, self.cfg)
@@ -178,6 +187,7 @@ class HealthScheduler:
                 "nap_duration_minutes": int(nap_info.get("duration_minutes", 0)),
                 "jobs_running": int(job_counts.get("running", 0)),
                 "jobs_pending": int(job_counts.get("pending", 0)),
+                "memos_active": self._get_memo_count_cached_locked(),
                 "target_bedtime": sleep_cfg["target_bedtime"],
                 "curfew_end": sleep_cfg["curfew_end"],
                 "current_week": self.cfg.get("current_week", 1),
@@ -314,6 +324,19 @@ class HealthScheduler:
                                     "jobs": jobs_done,
                                 },
                             )
+
+            # 0.1 语音定时备忘轮询（每 5s 检查一次，即使锁屏/离键也能准点出声播报；全屏模态期间暂缓防打断语音，结束后宽限窗内立即补播）
+            if (mono_now_poll - self._last_memo_poll_mono) >= 5.0 and self.active_modal is None:
+                self._last_memo_poll_mono = mono_now_poll
+                if os.path.exists(self.memo_repo.filepath):
+                    try:
+                        due_memos = self.memo_repo.consume_due_memos(now=now)
+                    except Exception:
+                        logging.error("轮询语音定时备忘异常", exc_info=True)
+                        due_memos = []
+                    if due_memos:
+                        self._cached_memos_mtime = -1.0
+                        self.ui_dispatcher("VOICE_MEMO_ALERT", {"memos": due_memos})
 
             # 0. 系统睡眠/现代待机（Modern Standby / S3）挂起断层检测
             # 电脑休眠期间进程被冻结，唤醒瞬间用户刚摸鼠标会导致 idle_sec≈0 且 locked=False，
@@ -759,6 +782,25 @@ class HealthScheduler:
             except Exception:
                 logging.debug("读取工单计数异常，沿用缓存", exc_info=True)
         return dict(self._cached_job_counts)
+
+    def _get_memo_count_cached_locked(self) -> int:
+        """基于文件 mtime 的 O(1) 语音备忘计数缓存，避免托盘与看板高频跨进程读盘。"""
+        fpath = self.memo_repo.filepath
+        if not os.path.exists(fpath):
+            self._cached_memos_mtime = -1.0
+            self._cached_memos_active = 0
+            return 0
+        try:
+            mt = os.path.getmtime(fpath)
+        except OSError:
+            return self._cached_memos_active
+        if mt != self._cached_memos_mtime:
+            try:
+                self._cached_memos_active = self.memo_repo.get_active_count()
+                self._cached_memos_mtime = mt
+            except Exception:
+                logging.debug("读取语音备忘计数异常，沿用缓存", exc_info=True)
+        return self._cached_memos_active
 
     @staticmethod
     def _launch_safe_power_off(mode: str, delay_sec: int = 90, idle_guard_sec: float = 120.0) -> bool:

@@ -34,6 +34,8 @@ def open_week1_dashboard(
     on_trigger_bp_relief: Optional[Callable[[], None]] = None,
     on_open_ai_planner: Optional[Callable[[], None]] = None,
     on_open_review_inbox: Optional[Callable[[], None]] = None,
+    on_open_memo_manager: Optional[Callable[[], None]] = None,
+    on_play_meditation: Optional[Callable[[], None]] = None,
 ) -> None:
     """单例化打开或置顶第一周筑基看板。"""
     global _active_board
@@ -52,6 +54,8 @@ def open_week1_dashboard(
         on_trigger_bp_relief=on_trigger_bp_relief,
         on_open_ai_planner=on_open_ai_planner,
         on_open_review_inbox=on_open_review_inbox,
+        on_open_memo_manager=on_open_memo_manager,
+        on_play_meditation=on_play_meditation,
     )
     _active_board.show()
 
@@ -78,6 +82,8 @@ class Week1Dashboard:
         on_trigger_bp_relief: Optional[Callable[[], None]] = None,
         on_open_ai_planner: Optional[Callable[[], None]] = None,
         on_open_review_inbox: Optional[Callable[[], None]] = None,
+        on_open_memo_manager: Optional[Callable[[], None]] = None,
+        on_play_meditation: Optional[Callable[[], None]] = None,
     ):
         self.parent = parent
         self.repo = repo
@@ -88,6 +94,8 @@ class Week1Dashboard:
         self.on_trigger_bp_relief = on_trigger_bp_relief
         self.on_open_ai_planner = on_open_ai_planner
         self.on_open_review_inbox = on_open_review_inbox
+        self.on_open_memo_manager = on_open_memo_manager
+        self.on_play_meditation = on_play_meditation
         self.get_status_snapshot = get_status_snapshot
         self.eeg_listener = eeg_listener
         self.win: Optional[tk.Toplevel] = None
@@ -921,6 +929,26 @@ class Week1Dashboard:
                 cursor="hand2",
             ).pack(side=tk.LEFT, padx=(0, 8))
 
+        if self.on_open_memo_manager is not None:
+            memo_cnt = 0
+            if self.get_status_snapshot is not None:
+                try:
+                    memo_cnt = int(self.get_status_snapshot().get("memos_active", 0))
+                except Exception:
+                    pass
+            tk.Button(
+                footer,
+                text=f"⏰ 语音备忘({memo_cnt})",
+                command=self._open_memo_manager_from_board,
+                font=F.BTN_SUB,
+                fg=C.AMBER if memo_cnt > 0 else C.FG_SUB,
+                bg=C.BG_CARD,
+                relief="flat",
+                padx=12,
+                pady=8,
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 8))
+
         if self.on_open_ai_planner is not None:
             has_plan = bool(str(summary.get("today_ai_plan", "") or "").strip())
             tk.Button(
@@ -965,8 +993,8 @@ class Week1Dashboard:
 
         tk.Button(
             footer,
-            text="🎧 试听入眠语",
-            command=lambda: self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2),
+            text="🌌 盲盒助眠冥想(4套)",
+            command=self._play_meditation_from_board,
             font=F.BTN_SUB,
             fg=C.FG_MAIN,
             bg=C.BG_CARD,
@@ -1005,6 +1033,16 @@ class Week1Dashboard:
     def _open_review_inbox_from_board(self) -> None:
         if self.on_open_review_inbox is not None:
             self.on_open_review_inbox()
+
+    def _open_memo_manager_from_board(self) -> None:
+        if self.on_open_memo_manager is not None:
+            self.on_open_memo_manager()
+
+    def _play_meditation_from_board(self) -> None:
+        if self.on_play_meditation is not None:
+            self.on_play_meditation()
+        else:
+            self.voice.speak(HEAVY_SCAN_VOICE_SCRIPT, rate_override=-2)
 
     def _start_nap_from_board(self) -> None:
         self._on_close()

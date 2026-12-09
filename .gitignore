@@ -19,6 +19,8 @@ habit_data.json
 health_data.json
 journal_data.json
 agent_jobs.json
+voice_memos.json
+meditation_sessions.json
 src/config.json
 src/health_data.json
 src/journal_data.json

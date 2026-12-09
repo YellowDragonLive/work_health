@@ -13,6 +13,7 @@ HEALTH_DATA_FILE = os.path.join(PROJECT_ROOT, "health_data.json")
 JOURNAL_DATA_FILE = os.path.join(PROJECT_ROOT, "journal_data.json")
 LIFE_GAME_FILE = os.path.join(PROJECT_ROOT, "life_game.json")
 AGENT_JOBS_FILE = os.path.join(PROJECT_ROOT, "agent_jobs.json")
+VOICE_MEMOS_FILE = os.path.join(PROJECT_ROOT, "voice_memos.json")
 LOG_FILE = os.path.join(PROJECT_ROOT, "app.log")
 
 SINGLETON_HOST = "127.0.0.1"

@@ -16,6 +16,7 @@ from core.config import (
     NAP_WAKE_VOICE_SCRIPT,
 )
 from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
+from core.meditation_player import MeditationBlindBoxPlayer
 from ui.theme import DayTheme as DC, Fonts as F, NapTheme as NP
 
 _active_pre_alert: Optional[tk.Toplevel] = None
@@ -433,6 +434,7 @@ class NapSessionWindow:
         voice: VoiceAnnouncer,
         bgm: BgmPlayer,
         on_finish: Callable[[bool, int], None],
+        meditation_player: Optional[MeditationBlindBoxPlayer] = None,
     ):
         self.parent = parent
         self.total_sec = max(60, int(duration_sec))
@@ -441,6 +443,7 @@ class NapSessionWindow:
         self.voice = voice
         self.bgm = bgm
         self.on_finish = on_finish
+        self.meditation_player = meditation_player
 
         self.win: Optional[tk.Toplevel] = None
         self._closed = False
@@ -448,6 +451,8 @@ class NapSessionWindow:
         self._muted_voice = False
         self._timer_job: Optional[str] = None
         self._ambient_faded = False
+        self._meditation_active = False
+        self._meditation_music_ramp_started = False
 
     def show(self) -> None:
         dismiss_active_pre_alert()
@@ -455,9 +460,13 @@ class NapSessionWindow:
         dismiss_active_bp_prompt()
         pause_external_media()
 
-        # 启动极轻柔 Delta 颂钵护航（有 Audio Ducking，开场语音播报时自动压低）
+        # 启动极轻柔 Delta 颂钵护航：有冥想人声时以极低 0.10 托底，播毕后再上浮至 0.18 陪伴并缓慢淡出至静音
         dur_mins = max(1, int(round(self.total_sec / 60.0)))
-        self._ambient_on = self.bgm.play_nap_ambient(duration_minutes=dur_mins, volume=0.16)
+        has_meditation = bool(self.meditation_player is not None and self.meditation_player.list_tracks())
+        self._ambient_on = self.bgm.play_nap_ambient(
+            duration_minutes=dur_mins,
+            volume=0.10 if has_meditation else 0.16,
+        )
 
         self.win = tk.Toplevel(self.parent)
         self.win.title("午后黄金小憩 · Power Nap")
@@ -543,7 +552,18 @@ class NapSessionWindow:
         self.win.lift()
         self.win.focus_force()
 
-        self.voice.speak(NAP_START_VOICE_SCRIPT, rate_override=-2)
+        chosen_track = None
+        if self.meditation_player is not None:
+            chosen_track = self.meditation_player.play_random(context="nap")
+        if chosen_track is not None:
+            self._meditation_active = True
+            self.lbl_breath.configure(
+                text=f"🌌 盲盒助眠冥想：{chosen_track.get('name', '')} · 播毕转轻柔音乐并缓慢淡入寂静",
+                fg=NP.TEAL_SOFT,
+            )
+        else:
+            self._meditation_active = False
+            self.voice.speak(NAP_START_VOICE_SCRIPT, rate_override=-2)
         self._tick()
 
     def _toggle_ambient(self) -> None:
@@ -601,10 +621,36 @@ class NapSessionWindow:
             return
         self._draw_ring()
 
-        # 到点前 6 秒温和淡出颂钵底噪，让唤醒语音在极静背景里缓慢浮现
-        if self.remaining_sec <= 6 and self._ambient_on and not self._ambient_faded:
+        # 冥想语音播毕后：自动切入「温润音乐托底 (~2.5m) -> 极慢淡出 (~3.5m) -> 彻底静音沉睡」
+        if (
+            self._meditation_active
+            and not self._meditation_music_ramp_started
+            and self.meditation_player is not None
+            and not self.meditation_player.is_playing()
+        ):
+            self._meditation_music_ramp_started = True
+            if self._ambient_on and self.remaining_sec > 20:
+                rem = float(self.remaining_sec)
+                hold_s = min(150.0, max(10.0, rem * 0.20))
+                fade_s = min(210.0, max(15.0, rem * 0.28))
+                self.bgm.ramp_sleep_ambient_to_silence(
+                    hold_sec=hold_s,
+                    fade_sec=fade_s,
+                    peak_volume=0.18,
+                    swell_sec=4.0,
+                )
+                self.lbl_breath.configure(
+                    text="🎵 冥想语结束 · 轻柔音乐托底后正缓慢淡入彻底寂静，安心沉睡…",
+                    fg=NP.INDIGO_SOFT,
+                )
+
+        # 到点前 6 秒温和淡出颂钵底噪与冥想音轨，让唤醒语音在极静背景里缓慢浮现
+        if self.remaining_sec <= 6 and not self._ambient_faded:
             self._ambient_faded = True
-            self.bgm.stop_sleep_ambient(fade_ms=3000)
+            if self._ambient_on:
+                self.bgm.stop_sleep_ambient(fade_ms=3000)
+            if self.meditation_player is not None:
+                self.meditation_player.stop(fade_ms=2000)
 
         if self.remaining_sec <= 0:
             self.lbl_breath.configure(
@@ -642,6 +688,8 @@ class NapSessionWindow:
             self._timer_job = None
         if stop_voice:
             self.voice.stop()
+        if self.meditation_player is not None:
+            self.meditation_player.stop(fade_ms=800)
         self.bgm.stop_sleep_ambient(fade_ms=800)
         if self.win:
             try:

@@ -613,6 +613,86 @@ class BgmPlayer:
         """午休 20 分钟专享轻柔颂钵底噪（比夜间更轻，到点前提前淡出迎接唤醒语音）。"""
         return self.play_sleep_ambient_loop(auto_stop_minutes=max(1, int(duration_minutes)), volume=volume)
 
+    def ramp_sleep_ambient_to_silence(
+        self,
+        hold_sec: float = 150.0,
+        fade_sec: float = 210.0,
+        peak_volume: float = 0.18,
+        swell_sec: float = 4.0,
+    ) -> bool:
+        """冥想人声播毕后的午休声景过渡：先柔和上浮至温润音乐 ➔ 稳稳托底 hold_sec ➔ 极慢淡出至彻底静音。"""
+        with self._lock:
+            if not self.enabled or not self._sleep_loop_active:
+                return False
+            gen = self._sleep_gen
+            start_vol = max(0.0, float(self._active_base_volume))
+            target_peak = max(0.02, min(0.5, float(peak_volume)))
+            swell_s = max(0.0, float(swell_sec))
+            hold_s = max(0.0, float(hold_sec))
+            fade_s = max(0.5, float(fade_sec))
+
+        def _envelope_worker() -> None:
+            step = 0.25 if (swell_s + hold_s + fade_s) > 10.0 else 0.05
+
+            def _apply_if_current(vol: float) -> bool:
+                with self._lock:
+                    if self._sleep_gen != gen or not self._sleep_loop_active:
+                        return False
+                    self._active_base_volume = max(0.0, vol)
+                    if self._ready:
+                        self._apply_mixer_volume_locked(self._effective_target_volume_locked())
+                    return True
+
+            # 1. 轻柔上浮至温润音乐音量
+            if swell_s > 0.0:
+                steps = max(1, int(round(swell_s / step)))
+                for i in range(1, steps + 1):
+                    v = start_vol + (target_peak - start_vol) * (i / float(steps))
+                    if not _apply_if_current(v):
+                        return
+                    time.sleep(step)
+            else:
+                if not _apply_if_current(target_peak):
+                    return
+
+            # 2. 温润音乐稳稳托底陪伴进入浅睡
+            rem_hold = hold_s
+            while rem_hold > 0.0:
+                with self._lock:
+                    if self._sleep_gen != gen or not self._sleep_loop_active:
+                        return
+                dt = min(step, rem_hold)
+                time.sleep(dt)
+                rem_hold -= dt
+
+            # 3. 极慢指数曲线淡出至彻底静音，绝不突兀切断
+            fade_steps = max(1, int(round(fade_s / step)))
+            for i in range(1, fade_steps + 1):
+                prog = i / float(fade_steps)
+                v = target_peak * ((1.0 - prog) ** 1.6)
+                if not _apply_if_current(v):
+                    return
+                time.sleep(step)
+
+            # 4. 彻底静音停播
+            with self._lock:
+                if self._sleep_gen != gen or not self._sleep_loop_active:
+                    return
+                self._active_base_volume = 0.0
+                self._sleep_loop_active = False
+                if self._ready:
+                    try:
+                        import pygame
+                        pygame.mixer.music.set_volume(0.0)
+                        if pygame.mixer.music.get_busy():
+                            pygame.mixer.music.stop()
+                    except Exception:
+                        pass
+                logging.info("午休过渡音乐已缓慢淡出至彻底静音")
+
+        threading.Thread(target=_envelope_worker, daemon=True, name="NapMusicFadeOut").start()
+        return True
+
     def stop_sleep_ambient(self, fade_ms: int = 2500, expected_gen: Optional[int] = None) -> None:
         """优雅淡出停止 Delta 颂钵循环外放（支持代数校验防旧定时器竞态误停新音轨）。"""
         with self._lock:
