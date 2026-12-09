@@ -29,6 +29,7 @@ src/assets/icon.png
 *.mp3
 *.wav
 *.mp4
+src/assets/voice_cache/
 
 # Local Archives, Captures & Scratch
 archive_v2/

@@ -12,15 +12,31 @@
 
 import base64
 import ctypes
+import hashlib
 import logging
 import os
 import random
+import re
 import subprocess
 import threading
 import time
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from core.config import ASSETS_DIR
+
+VOICE_CACHE_DIR = os.path.join(ASSETS_DIR, "voice_cache")
+
+
+def normalize_voice_text(text: str) -> str:
+    """规范化播报文本空白字符，确保与离线声纹缓存哈希键严格一致。"""
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
+def voice_cache_key(text: str, slow_mode: bool = False) -> str:
+    """计算播报文本对应的内容寻址声纹缓存键（16 位 SHA-1 十六进制前缀）。"""
+    norm = normalize_voice_text(text)
+    prefix = "slow" if slow_mode else "std"
+    return hashlib.sha1(f"{prefix}|{norm}".encode("utf-8")).hexdigest()[:16]
 
 _PS_TTS_WORKER_SCRIPT = r"""
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -104,12 +120,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     elseif ($line.StartsWith('SPEAK|')) {
         $parts = $line.Split('|', 3)
         if ($parts.Length -eq 3) {
+            $seq = 0
             try {
                 $seq = [int]$parts[1]
                 $text = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($parts[2]))
                 $synth.SpeakAsyncCancelAll()
                 [void]$bridge.SpeakWithSeq($synth, $seq, $text)
-            } catch {}
+            } catch {
+                if ($seq -gt 0) {
+                    try {
+                        [Console]::Out.WriteLine("STATE|IDLE|" + $seq)
+                        [Console]::Out.Flush()
+                    } catch {}
+                }
+            }
         }
     }
 }
@@ -128,7 +152,14 @@ def pause_external_media() -> None:
 
 
 class VoiceAnnouncer:
-    """常驻离线中文 TTS 语音播报器（支持实时打断、串行化 Audio Ducking 回调与看门狗兜底）。"""
+    """温柔声纹缓存优先 + 离线中文 SAPI5 兜底的语音播报器（支持实时打断、Audio Ducking 与看门狗）。
+
+    工作流：
+    1. 优先命中 `src/assets/voice_cache/<sha1>.mp3` 中的预合成 ojousama 温柔声线，经独立
+       `pygame.mixer.Channel` 零延迟播放（与 BgmPlayer 互不抢占通道，精确联动语音闪避）；
+    2. 未命中缓存的新增动态文本自动无缝回退至常驻 PowerShell System.Speech 离线引擎，
+       保证任何时刻都能立即发声且不阻塞主线程。
+    """
 
     def __init__(
         self,
@@ -136,18 +167,23 @@ class VoiceAnnouncer:
         rate: int = 0,
         volume: int = 95,
         on_speaking_change: Optional[Callable[[bool], None]] = None,
+        cache_dir: Optional[str] = VOICE_CACHE_DIR,
     ):
         self.enabled = enabled
         self.rate = max(-5, min(5, int(rate)))
         self.volume = max(0, min(100, int(volume)))
+        self.cache_dir: Optional[str] = cache_dir if cache_dir else None
         self._proc: Optional[subprocess.Popen] = None
         self._reader_thread: Optional[threading.Thread] = None
+        self._clip_channel: Any = None
+        self._clip_sound: Any = None
         self._lock = threading.Lock()
         # 严格锁序：_notify_lock -> _lock（_lock 内绝不等待 _notify_lock），彻底杜绝锁外回调状态反转
         self._notify_lock = threading.Lock()
         self._on_speaking_change: Optional[Callable[[bool], None]] = on_speaking_change
         self._speak_seq: int = 0
         self._is_speaking: bool = False
+        self._shutdown: bool = False
         self._last_notified_speaking: Optional[bool] = None
         self._watchdog_timer: Optional[threading.Timer] = None
 
@@ -178,14 +214,23 @@ class VoiceAnnouncer:
                 pass
             self._watchdog_timer = None
 
-    def _arm_watchdog_locked(self, seq: int, text_len: int) -> None:
+    def _arm_watchdog_locked(
+        self,
+        seq: int,
+        text_len: int,
+        duration_hint: Optional[float] = None,
+    ) -> None:
         self._cancel_watchdog_locked()
-        timeout_sec = max(14.0, min(45.0, text_len * 0.45 + 6.0))
+        if duration_hint is not None and duration_hint > 0.0:
+            timeout_sec = max(4.0, min(90.0, float(duration_hint) + 3.0))
+        else:
+            timeout_sec = max(14.0, min(45.0, text_len * 0.45 + 6.0))
 
         def _timeout_release() -> None:
             changed = False
             with self._lock:
                 if self._speak_seq == seq and self._is_speaking:
+                    self._stop_clip_locked()
                     self._is_speaking = False
                     self._watchdog_timer = None
                     changed = True
@@ -196,6 +241,91 @@ class VoiceAnnouncer:
         timer.daemon = True
         timer.start()
         self._watchdog_timer = timer
+
+    def _resolve_cached_clip(self, text: str, target_rate: int) -> Optional[str]:
+        """按内容哈希优先匹配预合成 ojousama 温柔语音缓存（支持 slow/std 互为兜底）。"""
+        cdir = self.cache_dir
+        if not cdir or not os.path.isdir(cdir):
+            return None
+        slow_pref = target_rate <= -2
+        order = (True, False) if slow_pref else (False, True)
+        for is_slow in order:
+            key = voice_cache_key(text, slow_mode=is_slow)
+            for ext in (".mp3", ".wav", ".ogg"):
+                candidate = os.path.join(cdir, f"{key}{ext}")
+                try:
+                    if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+                        return candidate
+                except OSError:
+                    continue
+        return None
+
+    def _stop_clip_locked(self) -> None:
+        """在持有 _lock 时安全停播当前预合成缓存音轨（校验 sound 归属防误杀其他音频通道）。"""
+        ch = self._clip_channel
+        snd = self._clip_sound
+        self._clip_channel = None
+        self._clip_sound = None
+        if ch is not None:
+            try:
+                if ch.get_busy() and (snd is None or ch.get_sound() is snd):
+                    ch.stop()
+            except Exception:
+                pass
+
+    def _clip_monitor_loop(self, seq: int, ch: Any, snd: Any, dur_sec: float) -> None:
+        """轻量监控预合成声纹音频播放结束，精准释放 Audio Ducking 并回收看门狗。"""
+        deadline = time.monotonic() + max(4.0, min(90.0, dur_sec + 3.0))
+        while time.monotonic() < deadline:
+            time.sleep(0.04)
+            with self._lock:
+                if self._speak_seq != seq or self._clip_channel is not ch:
+                    return
+                try:
+                    still_playing = bool(ch.get_busy()) and (ch.get_sound() is snd)
+                except Exception:
+                    still_playing = False
+                if not still_playing:
+                    self._clip_channel = None
+                    self._clip_sound = None
+                    self._cancel_watchdog_locked()
+                    changed = False
+                    if self._is_speaking:
+                        self._is_speaking = False
+                        changed = True
+                    break
+        else:
+            changed = False
+            with self._lock:
+                if self._speak_seq == seq:
+                    self._stop_clip_locked()
+                    self._cancel_watchdog_locked()
+                    if self._is_speaking:
+                        self._is_speaking = False
+                        changed = True
+        if changed:
+            self._sync_notify_speaking()
+
+    def _speak_via_sapi_locked(self, seq: int, cleaned: str, target_rate: int) -> bool:
+        """在已持锁且已递增 seq 的前提下走 PowerShell SAPI5 兜底通道。"""
+        if not self._ensure_worker():
+            self._cancel_watchdog_locked()
+            if self._is_speaking:
+                self._is_speaking = False
+                return True
+            return False
+        b64 = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
+        ok_cfg = self._send_raw(f"CFG|{target_rate}|{self.volume}")
+        ok_spk = ok_cfg and self._send_raw(f"SPEAK|{seq}|{b64}")
+        if ok_spk:
+            self._is_speaking = True
+            self._arm_watchdog_locked(seq, len(cleaned))
+            return True
+        self._cancel_watchdog_locked()
+        if self._is_speaking:
+            self._is_speaking = False
+            return True
+        return False
 
     def _stdout_reader_loop(self, proc: subprocess.Popen) -> None:
         stdout = proc.stdout
@@ -297,51 +427,119 @@ class VoiceAnnouncer:
     def update_settings(self, enabled: bool, rate: int = 0, volume: int = 95) -> None:
         need_sync = False
         with self._lock:
+            if self._shutdown:
+                return
             self.enabled = enabled
             self.rate = max(-5, min(5, int(rate)))
             self.volume = max(0, min(100, int(volume)))
             if not enabled:
                 self._speak_seq += 1
-                self._send_raw(f"STOP|{self._speak_seq}")
+                self._stop_clip_locked()
+                if self._proc and self._proc.poll() is None:
+                    self._send_raw(f"STOP|{self._speak_seq}")
                 self._cancel_watchdog_locked()
                 if self._is_speaking:
                     self._is_speaking = False
                     need_sync = True
-            elif self._proc and self._proc.poll() is None:
-                self._send_raw(f"CFG|{self.rate}|{self.volume}")
+            else:
+                if self._clip_sound is not None:
+                    try:
+                        self._clip_sound.set_volume(self.volume / 100.0)
+                    except Exception:
+                        pass
+                if self._proc and self._proc.poll() is None:
+                    self._send_raw(f"CFG|{self.rate}|{self.volume}")
         if need_sync:
             self._sync_notify_speaking()
 
     def speak(self, text: str, rate_override: Optional[int] = None) -> None:
-        """异步播报中文语音句子（自动打断上一句，并抢先触发背景音闪避）。"""
-        if not self.enabled or not text or not text.strip():
+        """异步播报中文语音句子（优先零延迟 ojousama 温柔声纹缓存，未命中回退 SAPI5；自动打断上一句并触发闪避）。"""
+        if not text or not text.strip():
             return
-        cleaned = text.strip()
+        cleaned = normalize_voice_text(text)
         need_sync = False
+        clip_path: Optional[str] = None
+        seq = 0
+        target_rate = 0
+
         with self._lock:
-            if not self._ensure_worker():
+            if not self.enabled or self._shutdown:
                 return
-            self._speak_seq += 1
-            seq = self._speak_seq
             target_rate = (
                 max(-5, min(5, int(rate_override)))
                 if rate_override is not None
                 else self.rate
             )
-            b64 = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
-            ok_cfg = self._send_raw(f"CFG|{target_rate}|{self.volume}")
-            ok_spk = ok_cfg and self._send_raw(f"SPEAK|{seq}|{b64}")
-            if ok_spk:
+            clip_path = self._resolve_cached_clip(cleaned, target_rate)
+            self._speak_seq += 1
+            seq = self._speak_seq
+            self._stop_clip_locked()
+            if self._proc and self._proc.poll() is None:
+                self._send_raw(f"STOP|{seq}")
+
+            if clip_path is not None:
+                # 抢先进入 speaking 状态并压低背景乐，音频解码放到锁外避免阻塞 UI/stop()
                 self._is_speaking = True
                 self._arm_watchdog_locked(seq, len(cleaned))
                 need_sync = True
             else:
-                # 管道破裂时立即回滚并释放背景音，绝不滞留至看门狗超时
-                self._cancel_watchdog_locked()
-                if self._is_speaking:
-                    self._is_speaking = False
-                    need_sync = True
+                need_sync = self._speak_via_sapi_locked(seq, cleaned, target_rate)
+
         if need_sync:
+            self._sync_notify_speaking()
+
+        if clip_path is None:
+            return
+
+        # 锁外加载并播放预合成 ojousama 音轨；若加载期间已被新 speak()/stop()/shutdown()/看门狗抢占则安全丢弃
+        fallback_sync = False
+        try:
+            import pygame
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            snd = pygame.mixer.Sound(clip_path)
+            dur_sec = max(0.15, float(snd.get_length()))
+            with self._lock:
+                if (
+                    self._speak_seq != seq
+                    or not self.enabled
+                    or self._shutdown
+                    or not self._is_speaking
+                ):
+                    return
+                # 预留并独占 Channel(0) 给语音播报，避免抢占或污染 MeditationBlindBoxPlayer 的 SDL 通道
+                if pygame.mixer.get_num_channels() >= 2:
+                    pygame.mixer.set_reserved(1)
+                    ch = pygame.mixer.Channel(0)
+                else:
+                    ch = pygame.mixer.find_channel(False) or pygame.mixer.find_channel(True)
+                if ch is None:
+                    raise RuntimeError("No available pygame mixer channel")
+                ch.set_volume(1.0)
+                snd.set_volume(self.volume / 100.0)
+                ch.play(snd)
+                self._clip_channel = ch
+                self._clip_sound = snd
+                self._arm_watchdog_locked(seq, len(cleaned), duration_hint=dur_sec)
+            threading.Thread(
+                target=self._clip_monitor_loop,
+                args=(seq, ch, snd, dur_sec),
+                daemon=True,
+                name="VoiceClipMonitor",
+            ).start()
+            return
+        except Exception as exc:
+            logging.warning("预合成声纹播放失败 (%s)，自动回退系统 TTS: %s", os.path.basename(clip_path), exc)
+            with self._lock:
+                if (
+                    self._speak_seq != seq
+                    or not self.enabled
+                    or self._shutdown
+                    or not self._is_speaking
+                ):
+                    return
+                fallback_sync = self._speak_via_sapi_locked(seq, cleaned, target_rate)
+        if fallback_sync:
             self._sync_notify_speaking()
 
     def stop(self) -> None:
@@ -350,6 +548,7 @@ class VoiceAnnouncer:
         with self._lock:
             self._speak_seq += 1
             self._cancel_watchdog_locked()
+            self._stop_clip_locked()
             if self._proc and self._proc.poll() is None:
                 self._send_raw(f"STOP|{self._speak_seq}")
             if self._is_speaking:
@@ -359,12 +558,14 @@ class VoiceAnnouncer:
             self._sync_notify_speaking()
 
     def shutdown(self) -> None:
-        """应用退出时优雅销毁 TTS 守护进程（锁外等待进程回收，避免阻塞其他线程）。"""
+        """应用退出时优雅销毁 TTS 守护进程与缓存音轨（锁外等待进程回收，避免阻塞其他线程）。"""
         proc = None
         need_sync = False
         with self._lock:
+            self._shutdown = True
             self._speak_seq += 1
             self._cancel_watchdog_locked()
+            self._stop_clip_locked()
             proc = self._proc
             if proc and proc.poll() is None:
                 self._send_raw("EXIT")

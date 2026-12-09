@@ -367,3 +367,130 @@ def test_emergency_reset_daily_limit_and_scheduler_full_reset(tmp_path):
     rec = repo.get_day_record("2026-12-06")
     assert rec["stretch"]["completed_count"] == 0
     assert rec["stretch"]["emergency_resets_used"] == 3
+
+
+def test_voice_announcer_cached_ojousama_playback_ducking_and_interrupt(tmp_path):
+    """验证命中本地声纹缓存时零 SAPI5 启动、精准触发并释放 Audio Ducking，且支持 slow/std 回退与即时打断。"""
+    import time
+    import wave
+    from core.media import voice_cache_key
+
+    def _write_silent_wav(path, duration_sec: float = 0.25, sr: int = 22050):
+        n_frames = int(sr * duration_sec)
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(b"\x00\x00" * n_frames)
+
+    text_short = "测试温柔声纹缓存命中。"
+    text_long = "测试温柔声纹缓存即时打断。"
+    _write_silent_wav(tmp_path / f"{voice_cache_key(text_short, slow_mode=False)}.wav", 0.25)
+    _write_silent_wav(tmp_path / f"{voice_cache_key(text_long, slow_mode=True)}.wav", 1.50)
+
+    bgm = BgmPlayer(enabled=False, volume=0.20, duck_ratio=0.20)
+    voice = VoiceAnnouncer(enabled=True, rate=0, volume=0, cache_dir=str(tmp_path))
+    voice.set_speaking_callback(bgm.set_ducked)
+
+    try:
+        # 1. slow_mode=-2 请求 text_short 时可优雅回退至 std 缓存，且不拉起 SAPI5 子进程
+        assert voice._resolve_cached_clip(text_short, target_rate=-2) is not None
+        assert voice._resolve_cached_clip(text_long, target_rate=-2).endswith(
+            f"{voice_cache_key(text_long, slow_mode=True)}.wav"
+        )
+
+        voice.speak(text_short, rate_override=-2)
+        assert voice._proc is None
+        assert bgm.is_ducked()
+
+        # 等待 0.25s 静音样本播完后自动释放 Audio Ducking
+        deadline = time.time() + 3.0
+        while time.time() < deadline and bgm.is_ducked():
+            time.sleep(0.04)
+        assert not bgm.is_ducked()
+        assert voice._proc is None
+
+        # 2. 长样本播放中途调用 stop() 立即停播并释放闪避
+        voice.speak(text_long, rate_override=-2)
+        assert bgm.is_ducked()
+        voice.stop()
+        assert not bgm.is_ducked()
+        assert voice._proc is None
+
+        # 3. 通道音量隔离：VoiceAnnouncer(volume=0) 绝不能污染后续 MeditationBlindBoxPlayer 的通道增益
+        import pygame
+        from core.meditation_player import MeditationBlindBoxPlayer
+        med_dir = tmp_path / "meds"
+        med_dir.mkdir()
+        _write_silent_wav(med_dir / "track_test.wav", 0.30)
+        med = MeditationBlindBoxPlayer(
+            meditations_dir=str(med_dir),
+            sessions_file=str(tmp_path / "med_sessions.json"),
+            enable_audio=True,
+        )
+        try:
+            voice.speak(text_long, rate_override=-2)
+            track = med.play_random(context="test", volume=0.85)
+            assert track is not None
+            assert med._channel is not None
+            assert med._channel is not voice._clip_channel
+            assert med._channel.get_volume() == 1.0
+            med.stop(fade_ms=100)
+        finally:
+            med.stop(fade_ms=100)
+            voice.stop()
+
+        # 4. shutdown() 置位终态后，晚到的 speak() 不会重建子进程或重新锁死 ducking
+        voice.shutdown()
+        voice.speak(text_short)
+        assert not bgm.is_ducked()
+        assert voice._proc is None
+    finally:
+        voice.shutdown()
+        bgm.stop()
+
+
+def test_production_ojousama_voice_cache_covers_core_scripts():
+    """验证生产环境核心播报语句均已预合成 ojousama 温柔声纹缓存（干净仓库无本地缓存时优雅跳过）。"""
+    import os
+    import pytest
+    from core.config import (
+        BP_RELIEF_PROMPT_VOICE_SCRIPT,
+        HEAVY_SCAN_VOICE_SCRIPT,
+        NAP_PROMPT_VOICE_SCRIPT,
+        NAP_START_VOICE_SCRIPT,
+        NAP_WAKE_VOICE_SCRIPT,
+        NIGHTWATCH_POWER_VOICE_SCRIPT,
+        XUNXIANG_MASTER_VOICE_SCRIPT,
+    )
+    from core.media import VOICE_CACHE_DIR, voice_cache_key
+    from core.stretches import COOLING_FIREFIGHT_ROUTINE
+
+    if not os.path.isdir(VOICE_CACHE_DIR) or not any(
+        f.endswith(".mp3") for f in os.listdir(VOICE_CACHE_DIR)
+    ):
+        pytest.skip("本地未生成 ojousama 声纹缓存，跳过生产缓存覆盖率检查")
+
+    voice = VoiceAnnouncer(enabled=False)
+    for txt in (HEAVY_SCAN_VOICE_SCRIPT, NAP_START_VOICE_SCRIPT):
+        resolved = voice._resolve_cached_clip(txt, -2)
+        assert resolved is not None and resolved.endswith(
+            f"{voice_cache_key(txt, slow_mode=True)}.mp3"
+        ), f"缺少慢语速缓存: {txt[:20]}"
+
+    for txt, rate in (
+        (NAP_PROMPT_VOICE_SCRIPT, -1),
+        (NAP_WAKE_VOICE_SCRIPT, -1),
+        (BP_RELIEF_PROMPT_VOICE_SCRIPT, -1),
+        (NIGHTWATCH_POWER_VOICE_SCRIPT, -1),
+        (XUNXIANG_MASTER_VOICE_SCRIPT, 0),
+    ):
+        assert voice._resolve_cached_clip(txt, rate) is not None, f"缺少声纹缓存: {txt[:20]}"
+
+    for routine in list(STRETCH_ROUTINES) + [COOLING_FIREFIGHT_ROUTINE]:
+        intro_step1 = f"{routine['intro_voice']} {routine['steps'][0]['voice']}"
+        assert voice._resolve_cached_clip(intro_step1, 0) is not None, f"缺少拉伸开场缓存: {routine['id']}"
+        for step in routine["steps"]:
+            assert voice._resolve_cached_clip(step["voice"], 0) is not None
+            if step.get("mid_voice"):
+                assert voice._resolve_cached_clip(step["mid_voice"], 0) is not None

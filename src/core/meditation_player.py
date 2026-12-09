@@ -144,7 +144,9 @@ class MeditationBlindBoxPlayer:
             if self._channel is None:
                 return False
             try:
-                busy = bool(self._channel.get_busy())
+                busy = bool(self._channel.get_busy()) and (
+                    self._sound is None or self._channel.get_sound() is self._sound
+                )
                 if not busy:
                     self._channel = None
                     self._sound = None
@@ -181,10 +183,11 @@ class MeditationBlindBoxPlayer:
                         pygame.mixer.init()
                     snd = pygame.mixer.Sound(track["filepath"])
                     snd.set_volume(max(0.0, min(1.0, float(volume))))
-                    ch = pygame.mixer.find_channel(True)
+                    ch = pygame.mixer.find_channel(False) or pygame.mixer.find_channel(True)
                     if ch is None:
                         logging.warning("无可用 pygame 音频通道播放冥想轨")
                         return None
+                    ch.set_volume(1.0)
                     ch.play(snd)
                     self._sound = snd
                     self._channel = ch
@@ -212,11 +215,12 @@ class MeditationBlindBoxPlayer:
             self._current_session_id = None
             self._current_track = None
             ch = self._channel
+            snd = self._sound
             self._channel = None
             self._sound = None
             if ch is not None:
                 try:
-                    if ch.get_busy():
+                    if ch.get_busy() and (snd is None or ch.get_sound() is snd):
                         ch.fadeout(max(100, int(fade_ms)))
                 except Exception:
                     pass
