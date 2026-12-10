@@ -1,7 +1,7 @@
-"""午后黄金小憩（Power Nap / NSDR）与拉伸 30 秒柔和预告胶囊 UI 组件。
+"""午后黄金小憩（Power Nap / NSDR）与拉伸 60 秒柔和预告胶囊 UI 组件。
 
 业界 UE 原则：
-1. 预告不突袭：拉伸前 30 秒在右下角弹出非抢焦点微型胶囊，给大脑体面收尾当前代码/文字。
+1. 预告不突袭：拉伸前 60 秒在右下角弹出非抢焦点微型胶囊，给大脑体面收尾当前代码/文字。
 2. 午休克制邀请：12:45~13:55 弹出柔和邀请卡（绝不粗暴锁屏），20 分钟限时既能降压补能又不进入 N3 透支夜睡。
 3. 优雅闭环：关闭任何浮窗同步停播对应语音；午休结束采用极慢温和唤醒语音，绝不惊扰血压。
 """
@@ -9,74 +9,38 @@
 import tkinter as tk
 from typing import Callable, Optional
 
-from core.config import (
-    BP_RELIEF_PROMPT_VOICE_SCRIPT,
-    FREE_REST_DONE_VOICE_SCRIPT,
+from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
+from core.meditation_player import MeditationBlindBoxPlayer
+from core.voice_scripts import (
     NAP_PROMPT_VOICE_SCRIPT,
     NAP_START_VOICE_SCRIPT,
     NAP_WAKE_VOICE_SCRIPT,
     STRETCH_PRE_ALERT_VOICE_SCRIPT,
+    free_rest_done_voice,
 )
-from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
-from core.meditation_player import MeditationBlindBoxPlayer
 from ui.theme import DayTheme as DC, Fonts as F, NapTheme as NP
-
-_active_pre_alert: Optional[tk.Toplevel] = None
-_active_nap_prompt: Optional[tk.Toplevel] = None
-_active_bp_prompt: Optional[tk.Toplevel] = None
-_active_free_rest_toast: Optional[tk.Toplevel] = None
+from ui.toast_manager import (
+    dismiss_all_toasts,
+    dismiss_toast,
+    is_toast_current,
+    register_toast,
+    track_toast_job,
+)
 
 
 def dismiss_active_free_rest_toast() -> None:
     """立即销毁残留的 25 分钟自由活动结束浮窗。"""
-    global _active_free_rest_toast
-    win = _active_free_rest_toast
-    _active_free_rest_toast = None
-    if win is not None:
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
+    dismiss_toast("free_rest")
 
 
 def dismiss_active_pre_alert() -> None:
-    """立即销毁残留的 30 秒拉伸预告胶囊（全屏弹窗展开或推迟时调用，杜绝叠窗）。"""
-    global _active_pre_alert
-    win = _active_pre_alert
-    _active_pre_alert = None
-    if win is not None:
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
+    """立即销毁残留的 60 秒拉伸预告胶囊（全屏弹窗展开或推迟时调用，杜绝叠窗）。"""
+    dismiss_toast("pre_alert")
 
 
 def dismiss_active_nap_prompt() -> None:
     """立即销毁残留的午休邀请浮窗。"""
-    global _active_nap_prompt
-    win = _active_nap_prompt
-    _active_nap_prompt = None
-    if win is not None:
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
-
-
-def dismiss_active_bp_prompt() -> None:
-    """立即销毁残留的全天护血管减压操邀请浮窗。"""
-    global _active_bp_prompt
-    win = _active_bp_prompt
-    _active_bp_prompt = None
-    if win is not None:
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
+    dismiss_toast("nap_prompt")
 
 
 def show_stretch_pre_alert_toast(
@@ -90,13 +54,12 @@ def show_stretch_pre_alert_toast(
     stretch_minutes: int = 10,
 ) -> None:
     """带练前 60 秒非抢焦点微型预告胶囊（右下角，不打断打字与当前窗口焦点）。"""
-    global _active_pre_alert
     dismiss_active_pre_alert()
     if voice is not None:
         voice.speak(STRETCH_PRE_ALERT_VOICE_SCRIPT)
 
     toast = tk.Toplevel(parent)
-    _active_pre_alert = toast
+    register_toast("pre_alert", toast)
     toast.overrideredirect(True)
     toast.attributes("-topmost", True)
     toast.configure(bg=DC.ACCENT)
@@ -194,16 +157,16 @@ def show_stretch_pre_alert_toast(
     ).pack(side=tk.RIGHT)
 
     def _tick() -> None:
-        if _active_pre_alert is not toast or not toast.winfo_exists():
+        if not is_toast_current("pre_alert", toast):
             return
         remain[0] -= 1
         if remain[0] <= 0:
-            dismiss_active_pre_alert()
+            dismiss_toast("pre_alert", expected_win=toast)
             return
         lbl_title.configure(text=f"🌿 {remain[0]} 秒后开启 {s_mins} 分钟降压语音带练")
-        toast.after(1000, _tick)
+        track_toast_job("pre_alert", toast.after(1000, _tick))
 
-    toast.after(1000, _tick)
+    track_toast_job("pre_alert", toast.after(1000, _tick))
 
 
 def show_free_rest_done_toast(
@@ -218,20 +181,11 @@ def show_free_rest_done_toast(
     on_open_inbox: Optional[Callable[[], None]] = None,
 ) -> None:
     """25 分钟自由离屏活动结束时的柔和提醒卡（顺带播报收件箱待批阅数量，支持一键续休 25m）。"""
-    global _active_free_rest_toast
     dismiss_active_free_rest_toast()
-
-    if pending_count > 0:
-        speech = (
-            f"二十五分钟自由活动结束了，收件箱里有 {pending_count} 项新交付物，"
-            f"可以回桌开启新一轮十五分钟工作啦。"
-        )
-    else:
-        speech = FREE_REST_DONE_VOICE_SCRIPT
-    voice.speak(speech)
+    voice.speak(free_rest_done_voice(pending_count))
 
     toast = tk.Toplevel(parent)
-    _active_free_rest_toast = toast
+    register_toast("free_rest", toast)
     toast.overrideredirect(True)
     toast.attributes("-topmost", True)
     toast.configure(bg=DC.ACCENT)
@@ -336,7 +290,7 @@ def show_free_rest_done_toast(
         cursor="hand2",
     ).pack(side=tk.RIGHT)
 
-    toast.after(45000, lambda: _active_free_rest_toast is toast and dismiss_active_free_rest_toast())
+    track_toast_job("free_rest", toast.after(45000, lambda: dismiss_toast("free_rest", expected_win=toast)))
     toast.update_idletasks()
     req_h = max(h, toast.winfo_reqheight() + 4)
     toast.geometry(f"{w}x{req_h}+{sw - w - 24}+{sh - req_h - 68}")
@@ -354,13 +308,12 @@ def show_nap_prompt_toast(
     on_skip_nap: Callable[[], None],
 ) -> None:
     """12:45~13:55 午后黄金小憩邀请卡（柔和不锁屏，关闭即停语音）。"""
-    global _active_nap_prompt
     dismiss_active_nap_prompt()
 
     voice.speak(NAP_PROMPT_VOICE_SCRIPT, rate_override=-1)
 
     toast = tk.Toplevel(parent)
-    _active_nap_prompt = toast
+    register_toast("nap_prompt", toast)
     toast.overrideredirect(True)
     toast.attributes("-topmost", True)
     toast.configure(bg=NP.INDIGO)
@@ -477,116 +430,7 @@ def show_nap_prompt_toast(
         cursor="hand2",
     ).pack(side=tk.RIGHT)
 
-    toast.after(35000, lambda: toast.winfo_exists() and dismiss_active_nap_prompt())
-
-
-def show_bp_relief_prompt_toast(
-    parent: tk.Tk,
-    bp_relief_time: str,
-    routine_title: str,
-    voice: VoiceAnnouncer,
-    on_start_bp_relief: Callable[[], None],
-) -> None:
-    """傍晚 16:45 护血管加餐：3 分钟循证血管减压操（靠墙浅蹲/迷走握拳/太阳穴共振/扩胸抖动）柔和邀请卡。"""
-    global _active_bp_prompt
-    dismiss_active_bp_prompt()
-
-    voice.speak(BP_RELIEF_PROMPT_VOICE_SCRIPT, rate_override=-1)
-
-    toast = tk.Toplevel(parent)
-    _active_bp_prompt = toast
-    toast.overrideredirect(True)
-    toast.attributes("-topmost", True)
-    toast.configure(bg=DC.ACCENT_BRIGHT)
-
-    w, h = 508, 190
-    sw = toast.winfo_screenwidth()
-    toast.geometry(f"{w}x{h}+{sw - w - 28}+36")
-
-    inner = tk.Frame(toast, bg=DC.BG_CARD, padx=20, pady=15)
-    inner.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
-
-    top_row = tk.Frame(inner, bg=DC.BG_CARD)
-    top_row.pack(fill=tk.X)
-
-    tk.Label(
-        top_row,
-        text=f"💓 {bp_relief_time} 护血管减压加餐 · 3 分钟循证减压操",
-        font=F.H3,
-        fg=DC.ACCENT_BRIGHT,
-        bg=DC.BG_CARD,
-    ).pack(side=tk.LEFT)
-
-    def _close_quiet() -> None:
-        voice.stop()
-        dismiss_active_bp_prompt()
-
-    tk.Button(
-        top_row,
-        text="✕",
-        command=_close_quiet,
-        font=F.SMALL,
-        fg=DC.FG_MUTED,
-        bg=DC.BG_CARD,
-        activebackground=DC.BG_HOVER,
-        activeforeground=DC.FG_MAIN,
-        relief="flat",
-        bd=0,
-        cursor="hand2",
-    ).pack(side=tk.RIGHT)
-
-    tk.Label(
-        inner,
-        text=(
-            f"本轮专享：{routine_title}\n"
-            "4 套医学降压流轮换（靠墙浅蹲 / 迷走握拳 / 太阳穴松颌共振 / 扩胸抖动），慢呼气严禁憋气，给舒张压松绑。"
-        ),
-        font=F.BODY,
-        fg=DC.FG_SUB,
-        bg=DC.BG_CARD,
-        wraplength=460,
-        justify="left",
-    ).pack(anchor="w", pady=(8, 12))
-
-    btn_row = tk.Frame(inner, bg=DC.BG_CARD)
-    btn_row.pack(fill=tk.X)
-
-    def _go_bp() -> None:
-        voice.stop()
-        dismiss_active_bp_prompt()
-        on_start_bp_relief()
-
-    tk.Button(
-        btn_row,
-        text="💓 立即跟练 3 分钟血管减压操",
-        command=_go_bp,
-        font=F.SMALL,
-        fg="#041c13",
-        bg=DC.ACCENT_BRIGHT,
-        activebackground=DC.ACCENT,
-        activeforeground="#041c13",
-        relief="flat",
-        padx=14,
-        pady=5,
-        cursor="hand2",
-    ).pack(side=tk.LEFT, padx=(0, 8))
-
-    tk.Button(
-        btn_row,
-        text="稍后在看板/托盘开启",
-        command=_close_quiet,
-        font=F.SMALL,
-        fg=DC.FG_MUTED,
-        bg=DC.BG_STEP_IDLE,
-        activebackground=DC.BG_HOVER,
-        activeforeground=DC.FG_MAIN,
-        relief="flat",
-        padx=12,
-        pady=5,
-        cursor="hand2",
-    ).pack(side=tk.RIGHT)
-
-    toast.after(35000, lambda: toast.winfo_exists() and dismiss_active_bp_prompt())
+    track_toast_job("nap_prompt", toast.after(35000, lambda: dismiss_toast("nap_prompt", expected_win=toast)))
 
 
 class NapSessionWindow:
@@ -620,10 +464,7 @@ class NapSessionWindow:
         self._meditation_music_ramp_started = False
 
     def show(self) -> None:
-        dismiss_active_pre_alert()
-        dismiss_active_nap_prompt()
-        dismiss_active_bp_prompt()
-        dismiss_active_free_rest_toast()
+        dismiss_all_toasts()
         pause_external_media()
 
         # 启动极轻柔 Delta 颂钵护航：有冥想人声时以极低 0.10 托底，播毕后再上浮至 0.18 陪伴并缓慢淡出至静音

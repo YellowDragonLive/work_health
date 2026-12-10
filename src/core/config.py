@@ -43,11 +43,6 @@ NAP_WAKE_VOICE_SCRIPT = (
     "精神饱满地迎接下午吧。"
 )
 
-BP_RELIEF_PROMPT_VOICE_SCRIPT = (
-    "现在进入傍晚护血管减压窗口。建议起身做三分钟循证血管减压操，"
-    "温和释放一氧化氮舒张末梢血管，松开太阳穴与后槽牙，给舒张压松绑。"
-)
-
 NIGHTWATCH_POWER_VOICE_SCRIPT = (
     "全部守夜人任务已安全交卷并备齐审核材料。若你当前不在电脑前，系统将在倒计时结束后自动休息。"
 )
@@ -77,10 +72,6 @@ DEFAULT_CONFIG = {
         "snooze_minutes": 15,
     },
     "sleep": {
-        "inbox_digest_enabled": False,    # 单轨 15m->10m->25m 模式默认关闭独立 35m 巡检（改为 25m 自由结束时统一报收件箱，彻底零冲突）
-        "inbox_digest_interval_minutes": 35,
-        "inbox_digest_start": "08:30",
-        "inbox_digest_end": "20:30",
         "calm_time": "20:30",             # 节点1：服茶氨酸 + 备好明早运动装备/清桌面
         "bath_time": "21:00",             # 节点2：推荐提前锁屏离桌！去温水洗澡/泡脚+放松运动肌群
         "wind_down_time": "21:30",        # 节点3：服甘氨酸镁(1~2粒)，手机留客厅，翻纸质书
@@ -102,7 +93,6 @@ DEFAULT_CONFIG = {
         "pre_alert_seconds": 60,          # 第 14 分钟提前 60 秒柔和预告收尾封单
         "snooze_minutes": 2,              # 预告胶囊最多延 2 分钟封单
         "quick_snooze_seconds": 60,
-        "bp_relief_time": "16:45",        # 傍晚血压小高峰提醒点（常规 10m 带练已全程内置血管减压段）
         "daily_target": 6,                # 每日 6 轮（累计 60 分钟温和降压带练）
         "idle_pause_seconds": 900,
     },
@@ -165,6 +155,5 @@ def deep_merge_config(user_cfg: dict) -> dict:
         merged["stretch"]["pre_alert_seconds"] = DEFAULT_CONFIG["stretch"]["pre_alert_seconds"]
         merged["stretch"]["snooze_minutes"] = DEFAULT_CONFIG["stretch"]["snooze_minutes"]
         merged["stretch"]["daily_target"] = DEFAULT_CONFIG["stretch"]["daily_target"]
-        merged["sleep"]["inbox_digest_enabled"] = False
 
     return merged

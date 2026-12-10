@@ -74,7 +74,7 @@ def _default_habit_root() -> Dict[str, Any]:
     }
 
 
-def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 5) -> Dict[str, Any]:
+def _default_day_entry(target_bedtime: str = "22:00", stretch_target: int = 6) -> Dict[str, Any]:
     return {
         "sleep": {
             "target_bedtime": target_bedtime,
@@ -445,8 +445,10 @@ class HabitRepository:
             "nap_start_time": nap_cfg.get("start_time", "12:45"),
             "nap_window_end": nap_cfg.get("window_end", "13:55"),
             "nap_duration_minutes": int(nap_cfg.get("duration_minutes", 20)),
-            "work_minutes": int(cfg["stretch"].get("work_minutes", 35)),
-            "bp_relief_time": cfg["stretch"].get("bp_relief_time", "16:45"),
+            "work_minutes": int(cfg["stretch"].get("work_minutes", 15)),
+            "work_start_time": cfg["stretch"].get("work_start_time", "09:00"),
+            "free_rest_minutes": int(cfg["stretch"].get("free_rest_minutes", 25)),
+            "pre_alert_seconds": int(cfg["stretch"].get("pre_alert_seconds", 60)),
             "calm_time": cfg["sleep"].get("calm_time", "20:30"),
             "bath_time": cfg["sleep"].get("bath_time", "21:00"),
             "wind_down_time": cfg["sleep"].get("wind_down_time", "21:30"),

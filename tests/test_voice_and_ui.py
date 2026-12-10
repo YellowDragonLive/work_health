@@ -146,19 +146,24 @@ def test_ui_windows_instantiate_and_close_cleanly(tmp_path):
         m_dlg._choose("on_time")
         assert checked == [("2026-12-02", "on_time")]
 
-        # 5. 测试傍晚 16:45 血管减压操浮窗生命周期
-        from ui.nap_window import dismiss_active_bp_prompt, show_bp_relief_prompt_toast
+        # 5. 测试 25 分钟自由活动结束浮窗与 ToastManager 统一销毁生命周期
+        from ui.nap_window import show_free_rest_done_toast
+        from ui.toast_manager import active_toast_keys, dismiss_all_toasts
 
-        bp_started = []
-        show_bp_relief_prompt_toast(
+        show_free_rest_done_toast(
             parent=root,
-            bp_relief_time="16:45",
-            routine_title="减压流 E · 靠墙浅蹲",
+            work_minutes=15,
+            free_rest_minutes=25,
+            pending_count=1,
+            top_titles=["[work_health] 验收台"],
             voice=voice,
-            on_start_bp_relief=lambda: bp_started.append(True),
+            on_start_work=lambda: None,
+            on_extend_free_rest=lambda: None,
         )
         root.update_idletasks()
-        dismiss_active_bp_prompt()
+        assert "free_rest" in active_toast_keys()
+        dismiss_all_toasts()
+        assert active_toast_keys() == []
     finally:
         import gc
         voice.shutdown()
@@ -454,13 +459,14 @@ def test_production_ojousama_voice_cache_covers_core_scripts():
     """验证生产环境核心播报语句均已预合成 ojousama 温柔声纹缓存（干净仓库无本地缓存时优雅跳过）。"""
     import os
     import pytest
-    from core.config import (
-        BP_RELIEF_PROMPT_VOICE_SCRIPT,
+    from core.voice_scripts import (
+        FREE_REST_DONE_VOICE_SCRIPT,
         HEAVY_SCAN_VOICE_SCRIPT,
         NAP_PROMPT_VOICE_SCRIPT,
         NAP_START_VOICE_SCRIPT,
         NAP_WAKE_VOICE_SCRIPT,
         NIGHTWATCH_POWER_VOICE_SCRIPT,
+        STRETCH_PRE_ALERT_VOICE_SCRIPT,
         XUNXIANG_MASTER_VOICE_SCRIPT,
     )
     from core.media import VOICE_CACHE_DIR, voice_cache_key
@@ -481,9 +487,10 @@ def test_production_ojousama_voice_cache_covers_core_scripts():
     for txt, rate in (
         (NAP_PROMPT_VOICE_SCRIPT, -1),
         (NAP_WAKE_VOICE_SCRIPT, -1),
-        (BP_RELIEF_PROMPT_VOICE_SCRIPT, -1),
         (NIGHTWATCH_POWER_VOICE_SCRIPT, -1),
         (XUNXIANG_MASTER_VOICE_SCRIPT, 0),
+        (STRETCH_PRE_ALERT_VOICE_SCRIPT, 0),
+        (FREE_REST_DONE_VOICE_SCRIPT, 0),
     ):
         assert voice._resolve_cached_clip(txt, rate) is not None, f"缺少声纹缓存: {txt[:20]}"
 

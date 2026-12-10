@@ -31,7 +31,8 @@ def test_default_config_calibrated_schedule(tmp_path):
     assert cfg["stretch"]["pre_alert_seconds"] == 60
     assert cfg["stretch"]["snooze_minutes"] == 2
     assert "bp_morning_time" not in cfg["stretch"]
-    assert cfg["stretch"]["bp_relief_time"] == "16:45"
+    assert "bp_relief_time" not in cfg["stretch"]
+    assert "inbox_digest_enabled" not in cfg["sleep"]
     assert "ai_prep_time" not in cfg["sleep"]
     assert "review_reminder_time" not in cfg["sleep"]
     assert cfg["sleep"]["calm_time"] == "20:30"
@@ -264,8 +265,8 @@ def test_scheduler_four_stage_sleep_dawn_guard_and_elephant_redemption(tmp_path)
     assert repo.get_day_record("2026-12-03")["sleep"]["achieved"] is True
 
 
-def test_evening_bp_relief_prompt_no_redundant_1115_or_1930_noise(tmp_path):
-    """验证减法精简：上午 11:15 与 19:30 不再冗余打扰；16:45 傍晚血压小高峰精准提醒并轮转；睡前寄存念头次日 06:00 完整带回。"""
+def test_manual_bp_relief_rotation_no_redundant_prompts_and_morning_note(tmp_path):
+    """验证减法精简：不再自动弹出 11:15 / 16:45 / 19:30 冗余提醒；手动触发专享血管减压操正常轮转；睡前寄存念头次日 06:00 完整带回。"""
     repo = _make_repo(tmp_path)
     events = []
     cur_dt = [datetime(2026, 12, 7, 11, 20, 0)]
@@ -280,25 +281,22 @@ def test_evening_bp_relief_prompt_no_redundant_1115_or_1930_noise(tmp_path):
         eeg_listener=EegSentinelListener(enabled=False),
     )
 
-    # 1. 上午 11:20 不再额外弹窗打断（常规 35m 轮转已含 50% 减压操）
+    # 1. 上午 11:20 不弹出 BP_RELIEF_PROMPT
     sched.tick(1.0)
     assert [e for e in events if e[0] == "BP_RELIEF_PROMPT"] == []
 
-    # 手动触发专享减压操仍正常轮转且不打乱常规 _routine_cursor 序列
-    orig_cursor = sched._routine_cursor
+    # 手动触发专享 10m 血管减压带练正常轮转
     sched.trigger_bp_relief_now()
     assert events[-1][0] == "STRETCH_SESSION"
     first_bp_id = events[-1][1]["routine"]["id"]
     sched.on_stretch_finished(True, first_bp_id)
-    assert sched._routine_cursor == orig_cursor
     assert sched._bp_relief_cursor == 1
 
-    # 2. 傍晚 16:50（首 tick 消化跨时段墙钟休眠断层，次 tick 正常触发傍晚血压小高峰提醒）
+    # 2. 傍晚 16:50 不再自动弹出冗余的 BP_RELIEF_PROMPT；手动再点一次仍切到下一套降压操
     cur_dt[0] = datetime(2026, 12, 7, 16, 50, 0)
     sched.tick(1.0)
     sched.tick(1.0)
-    assert events[-1][0] == "BP_RELIEF_PROMPT"
-    assert events[-1][1]["bp_relief_time"] == "16:45"
+    assert [e for e in events if e[0] == "BP_RELIEF_PROMPT"] == []
     sched.trigger_bp_relief_now()
     second_bp_id = events[-1][1]["routine"]["id"]
     assert second_bp_id != first_bp_id
@@ -310,56 +308,13 @@ def test_evening_bp_relief_prompt_no_redundant_1115_or_1930_noise(tmp_path):
     assert [e for e in events if e[0] == "SLEEP_AI_PREP"] == []
 
     # 4. 睡前锁屏寄存念头 -> 次日清晨 06:05 起床在晨起卡片完整带回
-    note = "明早先散步，再按 35m 节拍收验收台"
+    note = "明早先散步，再按单轨节拍收验收台"
     repo.record_bedtime_lock(elephant_note=note, now=datetime(2026, 12, 7, 22, 0, 0))
     cur_dt[0] = datetime(2026, 12, 8, 6, 5, 0)
     sched.tick(1.0)
     assert events[-1][0] == "MORNING_CHECKIN"
     assert events[-1][1]["sleep_date"] == "2026-12-07"
     assert events[-1][1]["elephant_note"] == note
-
-
-def test_dedicated_bp_relief_snooze_60s_resumes_bp_relief_not_regular_stretch(tmp_path):
-    """回归验证：专享血管减压操按 Esc 推迟 60s 后，到期必须续播原专享减压操，且不误吞数小时后的傍晚提醒。"""
-    repo = _make_repo(tmp_path)
-    cfg = repo.load_config()
-    cfg["eeg"]["ctrl_port"] = 1
-    repo.save_config(cfg)
-
-    events = []
-    cur_dt = [datetime(2026, 12, 7, 14, 15, 0)]
-    sched = HealthScheduler(
-        repository=repo,
-        ui_dispatcher=lambda et, pl: events.append((et, pl)),
-        test_mode=False,
-        clock_fn=lambda: cur_dt[0],
-        idle_fn=lambda: 0.0,
-        locked_fn=lambda: False,
-        eeg_listener=EegSentinelListener(enabled=False),
-    )
-
-    # 14:15 主动点击专享减压操 -> 弹出 wall_sit_bp_relief（而常规 _routine_cursor=0 是 hip_iliopsoas）
-    sched.trigger_bp_relief_now()
-    assert events[-1][0] == "STRETCH_SESSION"
-    bp_id = events[-1][1]["routine"]["id"]
-    assert bp_id == "wall_sit_bp_relief"
-
-    # 按 Esc 短暂紧急操作放行 60 秒 -> 61 秒后归零重弹必须是同一套 wall_sit_bp_relief！
-    sched.on_stretch_snoozed()
-    sched.tick(61.0)
-    assert events[-1][0] == "STRETCH_SESSION"
-    assert events[-1][1]["routine"]["id"] == bp_id
-
-    # 完成这轮下午 14:15 主动减压操后，16:45 傍晚血压小高峰主动提醒依然正常触发（不被 14:15 提前吞掉）
-    sched.on_stretch_finished(True, bp_id)
-    assert sched._routine_cursor == 0
-    assert sched._bp_relief_cursor == 1
-
-    cur_dt[0] = datetime(2026, 12, 7, 16, 48, 0)
-    sched.tick(1.0)
-    sched.tick(1.0)
-    assert events[-1][0] == "BP_RELIEF_PROMPT"
-    assert events[-1][1]["bp_relief_time"] == "16:45"
 
 
 def test_single_track_0900_work15_exercise10_freerest25_cycle(tmp_path):

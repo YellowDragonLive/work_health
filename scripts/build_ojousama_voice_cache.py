@@ -29,10 +29,15 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from core.config import (
-    ASSETS_DIR,
-    BP_RELIEF_PROMPT_VOICE_SCRIPT,
     CONFIG_FILE,
     DEFAULT_CONFIG,
+    VOICE_MEMOS_FILE,
+    deep_merge_config,
+)
+from core.media import VOICE_CACHE_DIR as _MEDIA_VOICE_CACHE_DIR
+from core.media import normalize_voice_text, voice_cache_key
+from core.stretches import COOLING_FIREFIGHT_ROUTINE, STRETCH_ROUTINES
+from core.voice_scripts import (
     FREE_REST_DONE_VOICE_SCRIPT,
     HEAVY_SCAN_VOICE_SCRIPT,
     NAP_PROMPT_VOICE_SCRIPT,
@@ -40,14 +45,22 @@ from core.config import (
     NAP_WAKE_VOICE_SCRIPT,
     NIGHTWATCH_POWER_VOICE_SCRIPT,
     STRETCH_PRE_ALERT_VOICE_SCRIPT,
-    VOICE_MEMOS_FILE,
-    XUNXIANG_MASTER_MINUTES,
+    VOICE_EEG_GREEN_DONE,
+    VOICE_ENABLED_ON,
+    VOICE_MEMO_SNOOZE_10M,
+    VOICE_SLEEP_CURFEW,
+    VOICE_STRETCH_COMPLETED_10M,
+    VOICE_STRETCH_UNFINISHED,
+    VOICE_XUNXIANG_CANCEL,
+    VOICE_XUNXIANG_START,
     XUNXIANG_MASTER_VOICE_SCRIPT,
-    deep_merge_config,
+    free_rest_done_voice,
+    sleep_bath_voice,
+    sleep_bedtime_voice,
+    sleep_calm_voice,
+    sleep_dawn_guard_voice,
+    sleep_wind_down_voice,
 )
-from core.media import VOICE_CACHE_DIR as _MEDIA_VOICE_CACHE_DIR
-from core.media import normalize_voice_text, voice_cache_key
-from core.stretches import COOLING_FIREFIGHT_ROUTINE, STRETCH_ROUTINES
 
 CV3_PY = Path(r"X:\ai_tool\tts_lab\cv3_t451\Scripts\python.exe")
 INDEXTTS_BATCH = Path(r"X:\ai_tool\mmd-media\pipeline\indextts_batch.py")
@@ -158,88 +171,47 @@ def collect_all_work_health_phrases() -> List[Tuple[str, bool, str]]:
         if norm:
             items.append((norm, slow, label))
 
-    # 1. config.py 核心长脚本（含慢语速与标准双份兜底）
+    # 1. core.voice_scripts 核心长脚本（含慢语速与标准双份兜底）
     add(HEAVY_SCAN_VOICE_SCRIPT, True, "config.HEAVY_SCAN_VOICE_SCRIPT[slow]")
     add(HEAVY_SCAN_VOICE_SCRIPT, False, "config.HEAVY_SCAN_VOICE_SCRIPT[std]")
     add(NAP_START_VOICE_SCRIPT, True, "config.NAP_START_VOICE_SCRIPT[slow]")
     add(NAP_START_VOICE_SCRIPT, False, "config.NAP_START_VOICE_SCRIPT[std]")
     add(NAP_PROMPT_VOICE_SCRIPT, False, "config.NAP_PROMPT_VOICE_SCRIPT")
     add(NAP_WAKE_VOICE_SCRIPT, False, "config.NAP_WAKE_VOICE_SCRIPT")
-    add(BP_RELIEF_PROMPT_VOICE_SCRIPT, False, "config.BP_RELIEF_PROMPT_VOICE_SCRIPT")
     add(NIGHTWATCH_POWER_VOICE_SCRIPT, False, "config.NIGHTWATCH_POWER_VOICE_SCRIPT")
     add(XUNXIANG_MASTER_VOICE_SCRIPT, False, "config.XUNXIANG_MASTER_VOICE_SCRIPT")
     add(STRETCH_PRE_ALERT_VOICE_SCRIPT, False, "config.STRETCH_PRE_ALERT_VOICE_SCRIPT")
     add(FREE_REST_DONE_VOICE_SCRIPT, False, "config.FREE_REST_DONE_VOICE_SCRIPT")
 
-    # 2. main.py / memo_window.py / stretch_window.py 固定提示语
+    # 2. main.py / memo_window.py / stretch_window.py 固定提示语（直接来自单一真源）
     fixed_status = [
-        ("总台十分钟批阅沙漏已销账，去放松吧。", "main.xunxiang_cancel"),
-        ("总台十分钟批阅与发包沙漏已开启，各子仓请五分钟内聊完封单。", "main.xunxiang_start"),
-        ("语音播报引导已开启。", "main.voice_enabled"),
-        ("好的，已为您推迟十分钟后再提醒。", "memo.snooze_10m"),
-        ("脑电哨兵确认你的前额紧绷已退回绿区，物理灭火完成！", "stretch.eeg_green"),
-        ("本轮十分钟带练完成，已为你点亮勋章，现在进入二十五分钟自由活动时间，去好好放松吧。", "stretch.completed_10m"),
-        ("休息时间结束。检测到期间仍在操作键鼠，本次未自动点亮勋章。", "stretch.unfinished"),
+        (VOICE_XUNXIANG_CANCEL, "main.xunxiang_cancel"),
+        (VOICE_XUNXIANG_START, "main.xunxiang_start"),
+        (VOICE_ENABLED_ON, "main.voice_enabled"),
+        (VOICE_MEMO_SNOOZE_10M, "memo.snooze_10m"),
+        (VOICE_EEG_GREEN_DONE, "stretch.eeg_green"),
+        (VOICE_STRETCH_COMPLETED_10M, "stretch.completed_10m"),
+        (VOICE_STRETCH_UNFINISHED, "stretch.unfinished"),
     ]
     for txt, lbl in fixed_status:
         add(txt, False, lbl)
 
-    # 3. sleep_window.py 晚间脱屏四步 + 宵禁/黎明守卫（覆盖当前 config.json 与默认时间）
+    # 3. sleep_window.py 晚间脱屏四步 + 宵禁/黎明守卫（直接调用 core.voice_scripts）
     time_sets = {
         (calm_time, bath_time, wind_down_time, target_bedtime, curfew_end),
         ("20:30", "21:00", "21:30", "22:00", "06:00"),
     }
     for ct, bt, wt, tb, ce in sorted(time_sets):
-        add(
-            f"现在是 {ct}，脱屏着陆第一步。请随水服下一粒茶氨酸，不再拆开任何新盲盒。"
-            f"接下来半小时可以清理桌面，把明天早上运动的衣服和水壶准备好。",
-            False,
-            f"sleep.calm_{ct}",
-        )
-        add(
-            f"现在是 {bt}，脱屏着陆第二步。强烈建议现在就锁掉电脑离开书房！"
-            "去洗个温水澡或泡脚十五分钟，顺便揉按放松今天运动后的小腿肌肉，让身体自然升温散热产生睡意。",
-            False,
-            f"sleep.bath_{bt}",
-        )
-        add(
-            f"现在是 {wt}，脱屏着陆第三步。请把手机留在客厅充电，随温水服下一到两粒甘氨酸镁，"
-            f"拧开床头暖光灯翻十页纸质书，{tb} 准时关灯冥想入睡。",
-            False,
-            f"sleep.wind_down_{wt}",
-        )
-        add(
-            f"现在还不到早上 {ce}，凌晨醒来只是睡眠周期切换的正常微浪。"
-            "请按下回车锁屏回床，把耳朵轻轻放向窗外安静的夜色，哪怕只是闭眼静静躺着，身体就已经在继续修复了。",
-            False,
-            f"sleep.dawn_guard_{ce}",
-        )
-        add(
-            "已经进入深夜宵禁时间。硬撑睡意会消耗明天的自控力。请把想做的事寄存到框里，按下回车立即锁屏睡觉。",
-            False,
-            "sleep.curfew",
-        )
-        add(
-            f"十点到了，正是你自然睡意浮现的黄金窗口。如果心里还惦记着想试的新东西，"
-            f"请用十秒钟写进大象停车场留给明早 {ce} 后享用，现在按回车锁屏去冥想入睡吧。",
-            False,
-            f"sleep.bedtime_{ce}",
-        )
+        add(sleep_calm_voice(ct), False, f"sleep.calm_{ct}")
+        add(sleep_bath_voice(bt), False, f"sleep.bath_{bt}")
+        add(sleep_wind_down_voice(wt, tb), False, f"sleep.wind_down_{wt}")
+        add(sleep_dawn_guard_voice(ce), False, f"sleep.dawn_guard_{ce}")
+        add(VOICE_SLEEP_CURFEW, False, "sleep.curfew")
+        add(sleep_bedtime_voice(ce), False, f"sleep.bedtime_{ce}")
 
-    # 4. review_inbox_window.py 驯象人巡检 & 25m 自由活动结束播报（1~15 项待批阅）
+    # 4. 25m 自由活动结束播报（1~15 项待批阅，直接调用 core.voice_scripts）
     for count in range(1, 16):
-        add(
-            f"工作确认节拍到了，收件箱里有 {count} 项新交付物待批阅，"
-            f"点开收件箱将自动开启总台{XUNXIANG_MASTER_MINUTES}分钟批阅发包沙漏。",
-            False,
-            f"inbox.digest_{count}",
-        )
-        add(
-            f"二十五分钟自由活动结束了，收件箱里有 {count} 项新交付物，"
-            f"可以回桌开启新一轮十五分钟工作啦。",
-            False,
-            f"free_rest.done_{count}",
-        )
+        add(free_rest_done_voice(count), False, f"free_rest.done_{count}")
 
     # 5. stretches.py 全部 8 套拉伸处方 + 脑电红灯灭火处方
     # 注意 stretch_window.py 第 1 步播报的是 `f"{intro_voice} {step0_voice}"`，重播播报的是 `step0_voice`，均需入库

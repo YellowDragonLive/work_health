@@ -10,19 +10,20 @@ import time
 import tkinter as tk
 from typing import Callable, Optional
 
-from core.config import (
-    HEAVY_SCAN_GUIDE_TEXT,
-    HEAVY_SCAN_VOICE_SCRIPT,
-)
+from core.config import HEAVY_SCAN_GUIDE_TEXT
 from core.media import VoiceAnnouncer, pause_external_media
 from core.runtime import lock_workstation
-from ui.nap_window import (
-    dismiss_active_bp_prompt,
-    dismiss_active_free_rest_toast,
-    dismiss_active_nap_prompt,
-    dismiss_active_pre_alert,
+from core.voice_scripts import (
+    HEAVY_SCAN_VOICE_SCRIPT,
+    VOICE_SLEEP_CURFEW,
+    sleep_bath_voice,
+    sleep_bedtime_voice,
+    sleep_calm_voice,
+    sleep_dawn_guard_voice,
+    sleep_wind_down_voice,
 )
 from ui.theme import Fonts as F, NightTheme as NC
+from ui.toast_manager import dismiss_all_toasts, dismiss_toast, register_toast, track_toast_job
 
 
 def _show_corner_toast(
@@ -36,6 +37,7 @@ def _show_corner_toast(
     duration_ms: int = 25000,
 ) -> None:
     toast = tk.Toplevel(parent)
+    register_toast("sleep_corner", toast)
     toast.overrideredirect(True)
     toast.attributes("-topmost", True)
     toast.configure(bg=border_color)
@@ -62,8 +64,7 @@ def _show_corner_toast(
     def _close_toast() -> None:
         if on_dismiss is not None:
             on_dismiss()
-        if toast.winfo_exists():
-            toast.destroy()
+        dismiss_toast("sleep_corner", expected_win=toast)
 
     tk.Button(
         top_row,
@@ -93,8 +94,7 @@ def _show_corner_toast(
         def _go_lock() -> None:
             if on_dismiss is not None:
                 on_dismiss()
-            if toast.winfo_exists():
-                toast.destroy()
+            dismiss_toast("sleep_corner", expected_win=toast)
             on_early_lock()
 
         tk.Button(
@@ -112,7 +112,8 @@ def _show_corner_toast(
             cursor="hand2",
         ).pack(anchor="w")
 
-    toast.after(duration_ms, lambda: toast.winfo_exists() and toast.destroy())
+    job = toast.after(duration_ms, lambda: dismiss_toast("sleep_corner", expected_win=toast))
+    track_toast_job("sleep_corner", job)
 
 
 def show_calm_toast(
@@ -123,10 +124,7 @@ def show_calm_toast(
     on_early_lock: Optional[Callable[[], None]] = None,
 ) -> None:
     """20:30 节点 1：服茶氨酸 + 清桌面备运动包。"""
-    voice.speak(
-        f"现在是 {calm_time}，脱屏着陆第一步。请随水服下一粒茶氨酸，不再拆开任何新盲盒。"
-        f"接下来半小时可以清理桌面，把明天早上运动的衣服和水壶准备好。"
-    )
+    voice.speak(sleep_calm_voice(calm_time))
     _show_corner_toast(
         parent=parent,
         border_color="#10b981",
@@ -146,10 +144,7 @@ def show_bath_toast(
     on_early_lock: Optional[Callable[[], None]] = None,
 ) -> None:
     """21:00 节点 2：推荐提前锁屏去温水洗澡/泡脚 + 松解运动小腿（核心体温降温催困）。"""
-    voice.speak(
-        f"现在是 {bath_time}，脱屏着陆第二步。强烈建议现在就锁掉电脑离开书房！"
-        "去洗个温水澡或泡脚十五分钟，顺便揉按放松今天运动后的小腿肌肉，让身体自然升温散热产生睡意。"
-    )
+    voice.speak(sleep_bath_voice(bath_time))
     _show_corner_toast(
         parent=parent,
         border_color="#38bdf8",
@@ -169,10 +164,7 @@ def show_wind_down_toast(
     on_early_lock: Optional[Callable[[], None]] = None,
 ) -> None:
     """21:30 节点 3：服甘氨酸镁 (1~2 粒，120~240mg)，手机留客厅，暖灯翻纸质书。"""
-    voice.speak(
-        f"现在是 {wind_down_time}，脱屏着陆第三步。请把手机留在客厅充电，随温水服下一到两粒甘氨酸镁，"
-        f"拧开床头暖光灯翻十页纸质书，{target_bedtime} 准时关灯冥想入睡。"
-    )
+    voice.speak(sleep_wind_down_voice(wind_down_time, target_bedtime))
     _show_corner_toast(
         parent=parent,
         border_color=NC.AMBER,
@@ -254,10 +246,7 @@ class BedtimeFullscreenWindow:
         self._clock_job: Optional[str] = None
 
     def show(self) -> None:
-        dismiss_active_pre_alert()
-        dismiss_active_nap_prompt()
-        dismiss_active_bp_prompt()
-        dismiss_active_free_rest_toast()
+        dismiss_all_toasts()
         pause_external_media()
 
         self.win = tk.Toplevel(self.parent)
@@ -459,19 +448,11 @@ class BedtimeFullscreenWindow:
         self.entry_note.focus_set()
 
         if self.mode == "dawn_guard":
-            self.voice.speak(
-                f"现在还不到早上 {self.curfew_end}，凌晨醒来只是睡眠周期切换的正常微浪。"
-                "请按下回车锁屏回床，把耳朵轻轻放向窗外安静的夜色，哪怕只是闭眼静静躺着，身体就已经在继续修复了。"
-            )
+            self.voice.speak(sleep_dawn_guard_voice(self.curfew_end))
         elif self.mode == "curfew":
-            self.voice.speak(
-                "已经进入深夜宵禁时间。硬撑睡意会消耗明天的自控力。请把想做的事寄存到框里，按下回车立即锁屏睡觉。"
-            )
+            self.voice.speak(VOICE_SLEEP_CURFEW)
         else:
-            self.voice.speak(
-                f"十点到了，正是你自然睡意浮现的黄金窗口。如果心里还惦记着想试的新东西，"
-                f"请用十秒钟写进大象停车场留给明早 {self.curfew_end} 后享用，现在按回车锁屏去冥想入睡吧。"
-            )
+            self.voice.speak(sleep_bedtime_voice(self.curfew_end))
 
         self._update_clock()
 
@@ -554,10 +535,7 @@ class MorningCheckinDialog:
 
     def show(self) -> None:
         from ui.theme import DayTheme as DC
-        dismiss_active_pre_alert()
-        dismiss_active_nap_prompt()
-        dismiss_active_bp_prompt()
-        dismiss_active_free_rest_toast()
+        dismiss_all_toasts()
 
         self.win = tk.Toplevel(self.parent)
         self.win.title("早安睡眠校准与 06:00 AI 一键派单")
@@ -678,7 +656,7 @@ class MorningCheckinDialog:
         self.parent.update_idletasks()
         if hasattr(self, "btn_copy_ai") and self.btn_copy_ai.winfo_exists():
             self.btn_copy_ai.configure(
-                text="✅ 已复制到剪贴板！发完去散步吧，按 35m 驯象节拍回来验收",
+                text="✅ 已复制到剪贴板！发完去散步吧，按 15m→10m→25m 单轨节拍回来验收",
                 bg="#34d399",
             )
 

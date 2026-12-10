@@ -456,13 +456,13 @@ def test_away_reset_after_pc_sleep_resume_and_mouse_micro_jitter(tmp_path):
     # 偶发微抖 2 秒（< 6s 复工确认门限），不应抹掉前 12 分钟的离席累计，且不误扣工作倒计时
     idle_val[0] = 0.0
     sched.tick(2.0)
-    assert sched._away_accumulated_sec >= 720.0
+    assert sched._away_tracker.away_accumulated_sec >= 720.0
     assert int(sched.work_remaining_sec) == total - work_step
 
     # 离散微抖间歇爬升期（idle=10s）清零 _active_return_sec 且绝不阻断 22:00 睡前拦截
     idle_val[0] = 10.0
     sched.tick(1.0)
-    assert sched._active_return_sec == 0.0
+    assert sched._away_tracker._active_return_sec == 0.0
     assert int(sched.work_remaining_sec) == total - work_step
 
     # 继续离开 5 分钟（300s），累计 1020s >= 900s -> 满血重置 35 分钟！
@@ -496,20 +496,20 @@ def test_away_edge_cases_short_sleep_no_double_count_and_modal_isolation(tmp_pat
     cur_dt[0] += timedelta(minutes=10)
     idle_val[0] = 600.0
     sched.tick(5.0, raw_mono_gap=600.0)
-    assert sched._away_accumulated_sec == 600.0
+    assert sched._away_tracker.away_accumulated_sec == 600.0
     assert int(sched.work_remaining_sec) == total - 1200
 
     # 2. 模态结束/推迟必须清空离席累计，且全屏 Esc 短暂放行精准为 60s（不复弹 30s 预告胶囊）
     sched.trigger_stretch_now()
     sched.on_stretch_snoozed()
-    assert sched._away_accumulated_sec == 0.0
+    assert sched._away_tracker.away_accumulated_sec == 0.0
     assert int(sched.work_remaining_sec) == 60
     assert sched._pre_alert_sent_for_cycle is True
 
     # 3. 离席后微抖爬升期（idle=10s）若恰巧进入 22:01 睡前红线，绝不阻断 SLEEP_BEDTIME 拦截
     idle_val[0] = 120.0
     sched.tick(1.0)
-    assert sched._away_accumulated_sec >= 120.0
+    assert sched._away_tracker.away_accumulated_sec >= 120.0
     cur_dt[0] = datetime(2026, 12, 6, 22, 1, 0)
     idle_val[0] = 10.0
     sched.tick(1.0, raw_mono_gap=1.0)

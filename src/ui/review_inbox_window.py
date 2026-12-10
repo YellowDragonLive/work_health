@@ -1,4 +1,4 @@
-"""守夜人&驯象人工单中心：待人类确认收件箱 + 每整 35m 巡检提醒卡 + 60s 电源倒计时取消条。"""
+"""守夜人&驯象人工单中心：待人类确认收件箱 + 60s 电源倒计时取消条。"""
 
 import os
 import subprocess
@@ -6,21 +6,24 @@ import tkinter as tk
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.config import (
-    NIGHTWATCH_POWER_VOICE_SCRIPT,
     XUNXIANG_MASTER_MINUTES,
     XUNXIANG_MASTER_TIMER_ID,
-    XUNXIANG_MASTER_VOICE_SCRIPT,
 )
 from core.job_store import AgentJobRepository
 from core.media import VoiceAnnouncer
 from core.memo_store import VoiceMemoRepository
-from ui.memo_window import play_gentle_chime_async
-from ui.nap_window import (
-    dismiss_active_bp_prompt,
-    dismiss_active_free_rest_toast,
-    dismiss_active_nap_prompt,
+from core.voice_scripts import (
+    NIGHTWATCH_POWER_VOICE_SCRIPT,
+    XUNXIANG_MASTER_VOICE_SCRIPT,
 )
 from ui.theme import DayTheme as C, Fonts as F
+from ui.toast_manager import (
+    dismiss_all_toasts,
+    dismiss_toast,
+    is_toast_current,
+    register_toast,
+    track_toast_job,
+)
 
 SAFE_DIRECT_EXTS = frozenset(
     {
@@ -66,10 +69,6 @@ def classify_artifact_open_action(raw_path: str) -> Tuple[str, str]:
     return "reveal", norm
 
 _active_inbox: Optional["ReviewInboxWindow"] = None
-_active_review_toast: Optional[tk.Toplevel] = None
-_active_review_speak_job: Optional[str] = None
-_active_review_autodismiss_job: Optional[str] = None
-_active_power_toast: Optional[tk.Toplevel] = None
 
 POWER_MODE_LABELS = {
     "sleep": "S3 深度睡眠",
@@ -86,39 +85,8 @@ OUTCOME_BADGES = {
 }
 
 
-def dismiss_active_review_toast() -> None:
-    global _active_review_toast, _active_review_speak_job, _active_review_autodismiss_job
-    win = _active_review_toast
-    speak_job = _active_review_speak_job
-    dismiss_job = _active_review_autodismiss_job
-    _active_review_toast = None
-    _active_review_speak_job = None
-    _active_review_autodismiss_job = None
-    if win is not None:
-        for job in (speak_job, dismiss_job):
-            if job is not None:
-                try:
-                    if win.winfo_exists():
-                        win.after_cancel(job)
-                except tk.TclError:
-                    pass
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
-
-
 def dismiss_active_power_toast() -> None:
-    global _active_power_toast
-    win = _active_power_toast
-    _active_power_toast = None
-    if win is not None:
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
+    dismiss_toast("power_toast")
 
 
 def refresh_active_inbox_if_open() -> None:
@@ -154,141 +122,6 @@ def open_review_inbox(
     return dlg
 
 
-def show_review_inbox_toast(
-    parent: tk.Tk,
-    review_time: str,
-    pending_count: int,
-    top_titles: List[str],
-    voice: VoiceAnnouncer,
-    on_open_inbox: Callable[[], None],
-    interval_minutes: int = 35,
-) -> None:
-    """每整 35 分钟驯象人收件箱批处理巡检提醒卡（仅在存在 pending 交付物时触发）。"""
-    global _active_review_toast, _active_review_speak_job, _active_review_autodismiss_job
-    if _active_review_toast is not None:
-        voice.stop()
-    dismiss_active_review_toast()
-
-    toast = tk.Toplevel(parent)
-    _active_review_toast = toast
-    toast.overrideredirect(True)
-    toast.attributes("-topmost", True)
-    toast.configure(bg=C.CYAN)
-
-    w, h = 512, 204
-    sw = toast.winfo_screenwidth()
-    toast.geometry(f"{w}x{h}+{sw - w - 28}+36")
-
-    inner = tk.Frame(toast, bg=C.BG_CARD, padx=20, pady=15)
-    inner.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
-
-    top_row = tk.Frame(inner, bg=C.BG_CARD)
-    top_row.pack(fill=tk.X)
-
-    header_text = f"🐘 {review_time} 驯象人巡检 · {pending_count} 项交付物待批阅（总台{XUNXIANG_MASTER_MINUTES}m）"
-    tk.Label(
-        top_row,
-        text=header_text,
-        font=F.H3,
-        fg=C.CYAN,
-        bg=C.BG_CARD,
-    ).pack(side=tk.LEFT)
-
-    def _close_quiet() -> None:
-        voice.stop()
-        dismiss_active_review_toast()
-
-    tk.Button(
-        top_row,
-        text="✕",
-        command=_close_quiet,
-        font=F.SMALL,
-        fg=C.FG_MUTED,
-        bg=C.BG_CARD,
-        relief="flat",
-        bd=0,
-        cursor="hand2",
-    ).pack(side=tk.RIGHT)
-
-    lines = "\n".join(f"• {t[:54]}" for t in top_titles[:3]) or "• 打开收件箱查看全部待确认成果"
-    tk.Label(
-        inner,
-        text=lines,
-        font=F.BODY,
-        fg=C.FG_SUB,
-        bg=C.BG_CARD,
-        wraplength=464,
-        justify="left",
-    ).pack(anchor="w", pady=(8, 12))
-
-    def _open_now() -> None:
-        voice.stop()
-        dismiss_active_review_toast()
-        on_open_inbox()
-
-    btn_row = tk.Frame(inner, bg=C.BG_CARD)
-    btn_row.pack(fill=tk.X)
-
-    tk.Button(
-        btn_row,
-        text=f"📂 立即打开收件箱看验收台 ({pending_count})",
-        command=_open_now,
-        font=F.SMALL,
-        fg="#041c13",
-        bg=C.CYAN,
-        activebackground=C.ACCENT_BRIGHT,
-        activeforeground="#041c13",
-        relief="flat",
-        padx=14,
-        pady=5,
-        cursor="hand2",
-    ).pack(side=tk.LEFT)
-
-    tk.Button(
-        btn_row,
-        text=f"⏰ 下个 {interval_minutes}m 再喊",
-        command=_close_quiet,
-        font=F.SMALL,
-        fg=C.FG_MUTED,
-        bg=C.BG_STEP_IDLE,
-        relief="flat",
-        padx=12,
-        pady=5,
-        cursor="hand2",
-    ).pack(side=tk.RIGHT)
-
-    play_gentle_chime_async()
-    digest_speech = (
-        f"工作确认节拍到了，收件箱里有 {pending_count} 项新交付物待批阅，"
-        f"点开收件箱将自动开启总台{XUNXIANG_MASTER_MINUTES}分钟批阅发包沙漏。"
-    )
-
-    def _speak_digest() -> None:
-        global _active_review_speak_job
-        _active_review_speak_job = None
-        try:
-            if _active_review_toast is toast and toast.winfo_exists():
-                voice.speak(digest_speech, rate_override=-1)
-        except tk.TclError:
-            pass
-
-    try:
-        _active_review_speak_job = toast.after(340, _speak_digest)
-    except tk.TclError:
-        pass
-
-    def _auto_dismiss() -> None:
-        global _active_review_autodismiss_job
-        _active_review_autodismiss_job = None
-        if _active_review_toast is toast:
-            dismiss_active_review_toast()
-
-    try:
-        _active_review_autodismiss_job = toast.after(40000, _auto_dismiss)
-    except tk.TclError:
-        pass
-
-
 def show_power_countdown_toast(
     parent: tk.Tk,
     mode: str,
@@ -298,17 +131,12 @@ def show_power_countdown_toast(
     on_confirm_power: Callable[[str], None],
 ) -> None:
     """全部守夜人交卷且主人在电脑前时弹出的 60s 可视化倒计时取消条。"""
-    global _active_power_toast
-    dismiss_active_power_toast()
-    dismiss_active_review_toast()
-    dismiss_active_nap_prompt()
-    dismiss_active_bp_prompt()
-    dismiss_active_free_rest_toast()
+    dismiss_all_toasts()
 
     voice.speak(NIGHTWATCH_POWER_VOICE_SCRIPT, rate_override=-1)
 
     toast = tk.Toplevel(parent)
-    _active_power_toast = toast
+    register_toast("power_toast", toast)
     toast.overrideredirect(True)
     toast.attributes("-topmost", True)
     toast.configure(bg=C.AMBER)
@@ -371,17 +199,17 @@ def show_power_countdown_toast(
     ).pack(side=tk.LEFT)
 
     def _tick() -> None:
-        if canceled[0] or _active_power_toast is not toast or not toast.winfo_exists():
+        if canceled[0] or not is_toast_current("power_toast", toast):
             return
         remain[0] -= 1
         if remain[0] <= 0:
-            dismiss_active_power_toast()
+            dismiss_toast("power_toast", expected_win=toast)
             on_confirm_power(mode)
             return
         lbl_title.configure(text=f"🦉 全部守夜人已交卷 · {remain[0]} 秒后安全进入「{mode_label}」")
-        toast.after(1000, _tick)
+        track_toast_job("power_toast", toast.after(1000, _tick))
 
-    toast.after(1000, _tick)
+    track_toast_job("power_toast", toast.after(1000, _tick))
 
 
 class ReviewInboxWindow:
@@ -610,7 +438,7 @@ class ReviewInboxWindow:
             for job in pending:
                 self._build_pending_card(scroll_inner, job)
 
-        # 3. 暂存搁置区（有才展示：待时机成熟再批，绝不参与每整 35m 提醒）
+        # 3. 暂存搁置区（有才展示：待时机成熟再批，不计入自由活动结束待批阅播报）
         if parked:
             tk.Label(
                 scroll_inner,
@@ -1032,7 +860,7 @@ class ReviewInboxWindow:
             self._render()
             if self.lbl_toast and self.lbl_toast.winfo_exists():
                 self.lbl_toast.configure(
-                    text=f"🧊 已移入暂存搁置区（{reason or '暂存搁置'} · 不再参与每 35m 提醒）",
+                    text=f"🧊 已移入暂存搁置区（{reason or '暂存搁置'} · 不再计入待批阅提醒）",
                     fg=C.CYAN,
                 )
 

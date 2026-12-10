@@ -1,4 +1,4 @@
-"""Work Health 应用主入口（护血管降压 × 驯象人 35m 节拍 × 22:00 整觉守护）。"""
+"""Work Health 应用主入口（09:00 单轨 15m→10m→25m 降压节拍 × 22:00 整觉守护）。"""
 
 import os
 
@@ -20,10 +20,8 @@ from PIL import Image, ImageDraw
 
 from core.config import (
     ASSETS_DIR,
-    HEAVY_SCAN_VOICE_SCRIPT,
     XUNXIANG_MASTER_MINUTES,
     XUNXIANG_MASTER_TIMER_ID,
-    XUNXIANG_MASTER_VOICE_SCRIPT,
 )
 from core.media import BgmPlayer, VoiceAnnouncer
 from core.meditation_player import MeditationBlindBoxPlayer
@@ -35,6 +33,13 @@ from core.runtime import (
     setup_logging,
 )
 from core.store import HabitRepository, repo
+from core.voice_scripts import (
+    HEAVY_SCAN_VOICE_SCRIPT,
+    VOICE_ENABLED_ON,
+    VOICE_XUNXIANG_CANCEL,
+    VOICE_XUNXIANG_START,
+    XUNXIANG_MASTER_VOICE_SCRIPT,
+)
 from engine.scheduler import HealthScheduler
 from ui.memo_window import (
     open_voice_memo_manager,
@@ -42,10 +47,6 @@ from ui.memo_window import (
 )
 from ui.nap_window import (
     NapSessionWindow,
-    dismiss_active_bp_prompt,
-    dismiss_active_free_rest_toast,
-    dismiss_active_pre_alert,
-    show_bp_relief_prompt_toast,
     show_free_rest_done_toast,
     show_nap_prompt_toast,
     show_stretch_pre_alert_toast,
@@ -54,7 +55,6 @@ from ui.review_inbox_window import (
     open_review_inbox,
     refresh_active_inbox_if_open,
     show_power_countdown_toast,
-    show_review_inbox_toast,
 )
 from ui.sleep_window import (
     BedtimeFullscreenWindow,
@@ -65,6 +65,7 @@ from ui.sleep_window import (
     show_wind_down_toast,
 )
 from ui.stretch_window import StretchSessionWindow
+from ui.toast_manager import dismiss_all_toasts
 from ui.week1_board import open_week1_dashboard, refresh_active_dashboard_if_open
 
 
@@ -299,11 +300,11 @@ class WorkHealthApp:
             self._invalidate_master_timer_cache()
             self.enqueue_ui_event("REFRESH_INBOX", {})
             if deleted:
-                self.voice.speak("总台十分钟批阅沙漏已销账，去放松吧。")
+                self.voice.speak(VOICE_XUNXIANG_CANCEL)
         else:
             if self._arm_xunxiang_master_timer(skip_if_active=False):
                 self.enqueue_ui_event("REFRESH_INBOX", {})
-                self.voice.speak("总台十分钟批阅与发包沙漏已开启，各子仓请五分钟内聊完封单。")
+                self.voice.speak(VOICE_XUNXIANG_START)
 
     def _format_xunxiang_timer_label(self, _item: Any = None) -> str:
         active = self._get_active_xunxiang_master_timer()
@@ -334,7 +335,7 @@ class WorkHealthApp:
             volume=int(cfg["voice"].get("volume", 95)),
         )
         if new_state:
-            self.voice.speak("语音播报引导已开启。")
+            self.voice.speak(VOICE_ENABLED_ON)
 
     def _toggle_eeg(self, _icon: Any, _item: Any) -> None:
         cfg = self.repo.load_config()
@@ -514,21 +515,6 @@ class WorkHealthApp:
         elif event_type == "REFRESH_INBOX":
             self._sync_memo_state_changed_on_main()
 
-        elif event_type == "INBOX_DIGEST_PROMPT":
-            def _open_inbox_with_master_timer() -> None:
-                self._arm_xunxiang_master_timer(skip_if_active=True)
-                self.enqueue_ui_event("OPEN_REVIEW_INBOX", {})
-
-            show_review_inbox_toast(
-                parent=self.tk_root,
-                review_time=str(payload.get("review_time", "")),
-                pending_count=int(payload.get("pending_count", 0)),
-                top_titles=list(payload.get("top_titles", [])),
-                voice=self.voice,
-                on_open_inbox=_open_inbox_with_master_timer,
-                interval_minutes=int(payload.get("interval_minutes", 35)),
-            )
-
         elif event_type == "NIGHTWATCH_POWER_PROMPT":
             show_power_countdown_toast(
                 parent=self.tk_root,
@@ -539,15 +525,6 @@ class WorkHealthApp:
                 on_confirm_power=lambda m: self.scheduler.execute_confirmed_power_off(
                     m, delay_sec=5, idle_guard_sec=55.0
                 ),
-            )
-
-        elif event_type == "BP_RELIEF_PROMPT":
-            show_bp_relief_prompt_toast(
-                parent=self.tk_root,
-                bp_relief_time=str(payload.get("bp_relief_time", "16:45")),
-                routine_title=str(payload.get("routine_title", "血管减压操")),
-                voice=self.voice,
-                on_start_bp_relief=self.scheduler.trigger_bp_relief_now,
             )
 
         elif event_type == "STRETCH_PRE_ALERT":
@@ -593,9 +570,7 @@ class WorkHealthApp:
             if not self.scheduler.is_modal_epoch_current("NAP", epoch):
                 return
             try:
-                dismiss_active_pre_alert()
-                dismiss_active_bp_prompt()
-                dismiss_active_free_rest_toast()
+                dismiss_all_toasts()
                 nap_win = NapSessionWindow(
                     parent=self.tk_root,
                     duration_sec=int(payload.get("duration_sec", 1200)),
@@ -723,9 +698,7 @@ class WorkHealthApp:
 
         elif event_type == "QUIT_APP":
             self._quitting = True
-            dismiss_active_free_rest_toast()
-            dismiss_active_pre_alert()
-            dismiss_active_bp_prompt()
+            dismiss_all_toasts()
             try:
                 self.tk_root.quit()
                 self.tk_root.destroy()

@@ -12,13 +12,13 @@ from typing import Any, Callable, Dict, List, Optional
 from core.eeg_bridge import EegSentinelListener
 from core.media import BgmPlayer, VoiceAnnouncer, pause_external_media
 from core.runtime import get_idle_seconds
-from ui.nap_window import (
-    dismiss_active_bp_prompt,
-    dismiss_active_free_rest_toast,
-    dismiss_active_nap_prompt,
-    dismiss_active_pre_alert,
+from core.voice_scripts import (
+    VOICE_EEG_GREEN_DONE,
+    VOICE_STRETCH_COMPLETED_10M,
+    VOICE_STRETCH_UNFINISHED,
 )
 from ui.theme import DayTheme as C, Fonts as F
+from ui.toast_manager import dismiss_all_toasts
 
 
 class StretchSessionWindow:
@@ -88,10 +88,7 @@ class StretchSessionWindow:
         self._active_input_sec: int = 0
 
     def show(self) -> None:
-        dismiss_active_pre_alert()
-        dismiss_active_nap_prompt()
-        dismiss_active_bp_prompt()
-        dismiss_active_free_rest_toast()
+        dismiss_all_toasts()
         pause_external_media()
         self._current_bgm_name = self.bgm.play_soft_chime() or ""
 
@@ -766,7 +763,7 @@ class StretchSessionWindow:
                         fg=C.ACCENT_BRIGHT,
                     )
                     if not self._muted_this_round:
-                        self.voice.speak("脑电哨兵确认你的前额紧绷已退回绿区，物理灭火完成！")
+                        self.voice.speak(VOICE_EEG_GREEN_DONE)
                     self._timer_job = self.win.after(1600, lambda: self._finish_and_close(completed=True, preserve_voice=True))
                     return
             else:
@@ -855,7 +852,7 @@ class StretchSessionWindow:
                 fg=C.ACCENT_BRIGHT,
             )
             if not self._muted_this_round:
-                self.voice.speak("本轮十分钟带练完成，已为你点亮勋章，现在进入二十五分钟自由活动时间，去好好放松吧。")
+                self.voice.speak(VOICE_STRETCH_COMPLETED_10M)
             self._timer_job = self.win.after(2200, lambda: self._finish_and_close(completed=True, preserve_voice=True))
         else:
             self.lbl_step_hint.configure(
@@ -863,7 +860,7 @@ class StretchSessionWindow:
                 fg=C.AMBER,
             )
             if not self._muted_this_round:
-                self.voice.speak("休息时间结束。检测到期间仍在操作键鼠，本次未自动点亮勋章。")
+                self.voice.speak(VOICE_STRETCH_UNFINISHED)
             self._timer_job = self.win.after(3500, lambda: self._finish_and_close(completed=False, preserve_voice=True))
 
     def _finish_and_close(self, completed: bool, preserve_voice: bool = False) -> None:

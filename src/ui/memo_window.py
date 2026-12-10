@@ -13,10 +13,17 @@ except ImportError:  # pragma: no cover
 
 from core.media import VoiceAnnouncer
 from core.memo_store import VoiceMemoRepository
+from core.voice_scripts import VOICE_MEMO_SNOOZE_10M
 from ui.theme import DayTheme as C, Fonts as F
+from ui.toast_manager import (
+    dismiss_toast,
+    get_active_toast,
+    is_toast_current,
+    register_toast,
+    track_toast_job,
+)
 
 _active_memo_manager: Optional["VoiceMemoManagerWindow"] = None
-_active_memo_toast: Optional[tk.Toplevel] = None
 _active_memo_toast_items: List[Dict[str, Any]] = []
 _active_toast_speak_job: Optional[str] = None
 
@@ -51,18 +58,17 @@ def _cancel_toast_speak_job(win: Optional[tk.Toplevel]) -> None:
             pass
 
 
-def dismiss_active_memo_toast() -> None:
-    global _active_memo_toast, _active_memo_toast_items
-    win = _active_memo_toast
-    _cancel_toast_speak_job(win)
-    _active_memo_toast = None
+def _clear_memo_toast_state() -> None:
+    global _active_memo_toast_items, _active_toast_speak_job
     _active_memo_toast_items = []
-    if win is not None:
-        try:
-            if win.winfo_exists():
-                win.destroy()
-        except tk.TclError:
-            pass
+    _active_toast_speak_job = None
+
+
+def dismiss_active_memo_toast() -> None:
+    win = get_active_toast("memo")
+    _cancel_toast_speak_job(win)
+    dismiss_toast("memo")
+    _clear_memo_toast_state()
 
 
 def show_voice_memo_toast(
@@ -78,7 +84,7 @@ def show_voice_memo_toast(
     - 若前一个浮窗尚未被用户确认而紧接着又来新备忘，自动将未确认条目合并展示，不粗暴丢弃；
     - 延迟播报绑定在浮窗自身的 after 句柄上，点按钮或关闭时立即 cancel 杜绝竞态。
     """
-    global _active_memo_toast, _active_memo_toast_items, _active_toast_speak_job
+    global _active_memo_toast_items, _active_toast_speak_job
     if not memos:
         return None
     try:
@@ -90,12 +96,7 @@ def show_voice_memo_toast(
     # 若已有未确认浮窗存活，合并旧条目（按 id 去重，新条目在前）避免遗漏确认/推迟入口
     merged: List[Dict[str, Any]] = []
     seen_ids = set()
-    existing_alive = False
-    if _active_memo_toast is not None:
-        try:
-            existing_alive = bool(_active_memo_toast.winfo_exists())
-        except tk.TclError:
-            existing_alive = False
+    existing_alive = get_active_toast("memo") is not None
     prior_items = list(_active_memo_toast_items) if existing_alive else []
     for item in list(memos) + prior_items:
         mid = str(item.get("id", ""))
@@ -108,7 +109,7 @@ def show_voice_memo_toast(
     dismiss_active_memo_toast()
 
     win = tk.Toplevel(parent)
-    _active_memo_toast = win
+    register_toast("memo", win, on_cleanup=_clear_memo_toast_state)
     _active_memo_toast_items = list(merged)
     win.overrideredirect(True)
     win.attributes("-topmost", True)
@@ -137,14 +138,12 @@ def show_voice_memo_toast(
             def _delayed_speak() -> None:
                 global _active_toast_speak_job
                 _active_toast_speak_job = None
-                try:
-                    if win.winfo_exists():
-                        voice.speak(combined_speech)
-                except tk.TclError:
-                    pass
+                if is_toast_current("memo", win):
+                    voice.speak(combined_speech)
 
             try:
                 _active_toast_speak_job = win.after(340, _delayed_speak)
+                track_toast_job("memo", _active_toast_speak_job)
                 return
             except tk.TclError:
                 return
@@ -250,7 +249,7 @@ def show_voice_memo_toast(
                 logging.error("推迟备忘失败: %s", mid, exc_info=True)
         dismiss_active_memo_toast()
         if snoozed_any:
-            voice.speak("好的，已为您推迟十分钟后再提醒。")
+            voice.speak(VOICE_MEMO_SNOOZE_10M)
         if on_changed is not None:
             on_changed()
 

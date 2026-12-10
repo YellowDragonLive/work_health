@@ -16,9 +16,7 @@ from ui.review_inbox_window import (
     ReviewInboxWindow,
     classify_artifact_open_action,
     dismiss_active_power_toast,
-    dismiss_active_review_toast,
     show_power_countdown_toast,
-    show_review_inbox_toast,
 )
 
 
@@ -85,12 +83,9 @@ def test_blocked_or_stale_job_suppresses_auto_power_off(tmp_path):
     assert stale["outcome"] == "timeout"
 
 
-def test_scheduler_locked_night_power_trigger_and_digest_review_prompt(tmp_path):
-    """验证锁屏夜间全员交卷自动触发安全睡眠 + 白天每整 35m 巡检在有待审项时触发收件箱提醒（绝不与晨起叠窗）。"""
+def test_scheduler_locked_night_power_trigger_and_morning_checkin(tmp_path):
+    """验证锁屏夜间全员交卷自动触发安全睡眠 + 次日晨起打卡 + 在屏电源倒计时条。"""
     repo = _make_repo(tmp_path)
-    cfg = repo.load_config()
-    cfg["sleep"]["inbox_digest_enabled"] = True
-    repo.save_config(cfg)
     jrepo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
     events = []
     power_calls = []
@@ -119,21 +114,17 @@ def test_scheduler_locked_night_power_trigger_and_digest_review_prompt(tmp_path)
     sched.tick(1.0)
     assert power_calls == [("sleep", 90, 85.0)]
 
-    # 2. 次日 09:40（每整 35m 巡检拍点）主人解锁坐回电脑 -> 先礼貌弹出 MORNING_CHECKIN，1 秒打卡后立即弹出 INBOX_DIGEST_PROMPT（绝不叠窗！）
+    # 2. 次日 09:40 主人解锁坐回电脑 -> 礼貌弹出 MORNING_CHECKIN，不再触发已退役的独立 35m INBOX_DIGEST_PROMPT
     cur_dt[0] = datetime(2026, 12, 9, 9, 40, 0)
     is_locked[0] = False
     mono_ts[0] = 300.0
     sched.tick(1.0)
     assert events[-1][0] == "MORNING_CHECKIN"
-    assert [e for e in events if e[0] == "INBOX_DIGEST_PROMPT"] == []
     sched.on_morning_checkin_done("2026-12-08", "on_time")
 
     mono_ts[0] = 306.0
     sched.tick(1.0)
-    review_events = [e for e in events if e[0] == "INBOX_DIGEST_PROMPT"]
-    assert len(review_events) == 1
-    assert review_events[0][1]["pending_count"] == 1
-    assert review_events[0][1]["review_time"] == "09:40"
+    assert [e for e in events if e[0] == "INBOX_DIGEST_PROMPT"] == []
 
     # 3. 若主人在屏期间完成另一批授权休息任务 -> 弹出可视化倒计时取消条；到期未取消时传递 idle_guard=55
     job2 = jrepo.register_job("mmd-media", "短渲染", power_policy="sleep", cutoff_hhmm="11:00", now=cur_dt[0])
@@ -235,14 +226,6 @@ def test_review_inbox_ui_and_nightwatch_job_cli_non_utf8(tmp_path):
         assert jrepo.get_counts()["pending"] == 0
         win._close()
 
-        show_review_inbox_toast(
-            parent=root,
-            review_time="09:30",
-            pending_count=1,
-            top_titles=["[vmd_studio] 物理防穿模寻优"],
-            voice=voice,
-            on_open_inbox=lambda: None,
-        )
         show_power_countdown_toast(
             parent=root,
             mode="sleep",
@@ -252,19 +235,15 @@ def test_review_inbox_ui_and_nightwatch_job_cli_non_utf8(tmp_path):
             on_confirm_power=lambda _m: None,
         )
         root.update_idletasks()
-        dismiss_active_review_toast()
         dismiss_active_power_toast()
     finally:
         voice.shutdown()
         root.destroy()
 
 
-def test_park_and_unpark_job_silences_35m_digest_and_preserves_barrier(tmp_path):
-    """验证暂存搁置区（等网络/待打磨）：移入 parked 后不计入 pending、35m 巡检彻底静音、不被归档裁剪、不阻塞电源栅栏，且可一键移回。"""
+def test_park_and_unpark_job_silences_pending_count_and_preserves_barrier(tmp_path):
+    """验证暂存搁置区（等网络/待打磨）：移入 parked 后不计入 pending、不被归档裁剪、不阻塞电源栅栏，且可一键移回。"""
     repo = _make_repo(tmp_path)
-    cfg = repo.load_config()
-    cfg["sleep"]["inbox_digest_enabled"] = True
-    repo.save_config(cfg)
     jrepo = AgentJobRepository(filepath=str(tmp_path / "agent_jobs.json"))
     events = []
     cur_dt = [datetime(2026, 12, 9, 10, 50, 5)]

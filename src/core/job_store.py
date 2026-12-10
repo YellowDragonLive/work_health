@@ -215,7 +215,7 @@ class AgentJobRepository:
             return dict(target)
 
     def park_job(self, job_id: str, reason: str = "", now: Optional[datetime] = None) -> bool:
-        """将待确认工单暂存搁置（parked）：不计入 pending、彻底退出每 35m 巡检提醒，且永不被历史裁剪误删。
+        """将待确认工单暂存搁置（parked）：不计入 pending、退出自由活动结束播报，且永不被历史裁剪误删。
 
         电源栅栏安全不变量：若待暂存工单本身携带未消费的阻断语义（stale_timeout / blocked / power_policy=="none"），
         则在同一把锁内同步将同批未消费的已完结兄弟单置为 power_handled=True，防止抽走阻断毒丸后意外触发兄弟单休眠。

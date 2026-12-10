@@ -6,7 +6,7 @@ import tkinter as tk
 from datetime import datetime, time as dt_time
 from typing import Any, Callable, Dict, Optional
 
-from core.config import HEAVY_SCAN_VOICE_SCRIPT
+from core.voice_scripts import HEAVY_SCAN_VOICE_SCRIPT
 from core.eeg_bridge import (
     EEG_STATE_LABELS,
     EegSentinelListener,
@@ -106,7 +106,7 @@ class Week1Dashboard:
         self._bg_state: Dict[str, Any] = {"fetching": False, "last_fetch_ts": 0.0}
         self._bg_eeg_cache: Dict[str, Any] = {
             "eeg_enabled": True,
-            "work_mins": 35,
+            "work_mins": 15,
             "probe_st": None,
             "eeg_sum": {"nfb_count": 0, "nfb_minutes": 0, "micro_cues": 0, "recovered_breaks": 0, "hard_breaks": 0},
             "retro": {},
@@ -206,7 +206,7 @@ class Week1Dashboard:
                 sdk_root = str(eeg_cfg.get("sdk_root", r"X:\eeg\eeg_alg_sdk"))
                 udp_host = str(eeg_cfg.get("udp_host", "127.0.0.1"))
                 ctrl_port = int(eeg_cfg.get("ctrl_port", 9198))
-                work_mins = int(cfg.get("stretch", {}).get("work_minutes", 35))
+                work_mins = int(cfg.get("stretch", {}).get("work_minutes", 15))
 
                 probe_st = None
                 if eeg_enabled and not live_online_hint:
@@ -310,7 +310,7 @@ class Week1Dashboard:
 
         tk.Label(
             head,
-            text="护血管降压 × 驯象人 35m 节拍 × 22:00 整觉",
+            text="09:00 单轨节律（15m工作➔10m带练➔25m自由）× 22:00 整觉",
             font=F.BODY,
             fg=C.ACCENT_BRIGHT,
             bg=C.BG_ROOT,
@@ -339,24 +339,24 @@ class Week1Dashboard:
         strip.pack(fill=tk.X, pady=(0, 12))
 
         now_t = datetime.now().time()
+        work_start_str = str(summary.get("work_start_time", "09:00"))
+        work_start_t = parse_hhmm(work_start_str, dt_time(9, 0))
         nap_start_t = parse_hhmm(summary.get("nap_start_time", "12:45"), dt_time(12, 45))
         nap_end_t = parse_hhmm(summary.get("nap_window_end", "13:55"), dt_time(13, 55))
-        bp_relief_str = str(summary.get("bp_relief_time", "16:45"))
-        bp_relief_t = parse_hhmm(bp_relief_str, dt_time(16, 45))
         calm_str = str(summary.get("calm_time", "20:30"))
         calm_t = parse_hhmm(calm_str, dt_time(20, 30))
         dawn_end_t = parse_hhmm(summary.get("curfew_end", "06:00"), dt_time(6, 0))
 
-        # 按「06:00晨峰散步 ➔ 08:30驯象批阅攻坚 ➔ 12:45午休 ➔ 14:00稳态推进 ➔ 16:45傍晚降压操 ➔ 20:30脱屏整觉」切分
+        # 按「06:00晨峰散步 ➔ 09:00单轨节律 ➔ 12:45午休 ➔ 14:00下午单轨 ➔ 17:30降档收尾 ➔ 20:30脱屏整觉」切分
         if now_t < dawn_end_t or now_t >= calm_t:
             cur_phase = 5
-        elif now_t >= bp_relief_t:
+        elif now_t >= dt_time(17, 30):
             cur_phase = 4
         elif now_t >= nap_end_t:
             cur_phase = 3
         elif now_t >= nap_start_t:
             cur_phase = 2
-        elif now_t >= dt_time(8, 30):
+        elif now_t >= work_start_t:
             cur_phase = 1
         else:
             cur_phase = 0
@@ -365,19 +365,19 @@ class Week1Dashboard:
         nap_tag = "✓已午休" if today_item.get("nap_completed") else f"{summary.get('nap_start_time', '12:45')} 午休{summary.get('nap_duration_minutes', 20)}m"
         nodes = [
             ("🌅 06:00 晨峰散步", C.AMBER),
-            ("🐘 08:30 驯象节拍+攻坚", C.ACCENT_BRIGHT),
+            (f"🌿 {work_start_str} 单轨 15→10→25", C.ACCENT_BRIGHT),
             (f"☁️ {nap_tag}", NP.INDIGO_SOFT),
-            ("🌿 14:00 稳态推进", C.ACCENT_BRIGHT),
-            (f"💓 {bp_relief_str} 降压操+降档", C.AMBER),
+            ("🌿 14:00 下午单轨推进", C.ACCENT_BRIGHT),
+            ("💓 17:30 傍晚降档收尾", C.AMBER),
             (f"🌙 {calm_str} 脱屏·整觉", C.CYAN),
         ]
 
         phase_guides = [
-            "🌅 晨峰零动脑护血管：早起平路散步、放松深呼吸，绝不在晨峰血压高峰硬烧脑",
-            "🐘 驯象人日间节拍：每整 35 分钟有交付物才喊你批阅，总台 10m 窗口发完包立刻离屏放松（保持 35m 拉伸）",
+            "🌅 晨峰零动脑护血管：早起平路散步、放松深呼吸，09:00 前静默不打扰",
+            "🌿 上午单轨降压节拍：15m 工作（提前 60s 预告）➔ 10m 降压带练 ➔ 25m 自由活动（结束时报收件箱）",
             "☁️ 午后降压低谷：午餐随餐服 Q10+牛磺酸多维，建议开启 20 分钟黄金午休，14:15 前醒来护夜睡",
-            "🌿 下午稳态窗：午休回血完毕，沿 35m 节拍批阅验收台与推进核心联调，准备迎接傍晚降压松解",
-            f"💓 傍晚血压小峰：{bp_relief_str} 起身做 3 分钟靠墙浅蹲/迷走握拳血管减压操，17:30 后不新开烧脑硬坑",
+            "🌿 下午单轨稳态窗：午休回血完毕，沿 15m→10m→25m 单轨批阅收件箱与推进核心任务",
+            "💓 傍晚血管降档窗：可在托盘随时加练 10 分钟血管减压操，17:30 后不新开烧脑硬坑",
             f"🌙 晚间脱屏着陆：{calm_str} 茶氨酸 ➔ {summary['bath_time']} 泡脚+颂钵 ➔ {summary['wind_down_time']} 甘氨酸镁+纸书 ➔ {summary['target_bedtime']} 整觉",
         ]
 
@@ -494,7 +494,7 @@ class Week1Dashboard:
         cfg = self.repo.load_config()
         with self._bg_lock:
             self._bg_eeg_cache["eeg_enabled"] = bool(cfg.get("eeg", {}).get("enabled", True))
-            self._bg_eeg_cache["work_mins"] = int(cfg.get("stretch", {}).get("work_minutes", 35))
+            self._bg_eeg_cache["work_mins"] = int(cfg.get("stretch", {}).get("work_minutes", 15))
         self._apply_eeg_bar_inplace()
         self._trigger_async_eeg_io_refresh(force=True)
 
@@ -507,7 +507,7 @@ class Week1Dashboard:
             cache = dict(self._bg_eeg_cache)
 
         eeg_enabled = bool(cache.get("eeg_enabled", True))
-        work_mins = int(cache.get("work_mins", 35))
+        work_mins = int(cache.get("work_mins", 15))
         eeg_sum = cache.get("eeg_sum") or {"nfb_count": 0, "nfb_minutes": 0, "micro_cues": 0, "recovered_breaks": 0, "hard_breaks": 0}
         retro = cache.get("retro") or {}
         probe_st = cache.get("probe_st")
@@ -721,7 +721,8 @@ class Week1Dashboard:
         row.grid_columnconfigure((0, 1, 2), weight=1)
 
         today_item = summary["history"][-1]
-        work_mins = int(summary.get("work_minutes", 35))
+        work_mins = int(summary.get("work_minutes", 15))
+        pre_alert_sec = int(summary.get("pre_alert_seconds", 60))
         nap_done_str = (
             f"已完成 ({today_item.get('nap_duration_minutes', 20)}m)"
             if today_item.get("nap_completed")
@@ -738,7 +739,7 @@ class Week1Dashboard:
             (
                 "🌿 今日运动互补拉伸",
                 f"{today_item['stretch_done']} / {today_item['stretch_target']} 次",
-                f"满 {work_mins}m 提前 30s 柔和预告 · 急救重置余 {resets_left}/3",
+                f"满 {work_mins}m 提前 {pre_alert_sec}s 柔和预告 · 急救重置余 {resets_left}/3",
                 C.ACCENT_BRIGHT,
             ),
             (
