@@ -606,14 +606,16 @@ class VoiceMemoManagerWindow:
             ).pack(fill=tk.X)
             return
 
+        today_str = datetime.now().strftime("%Y-%m-%d")
         for m in items:
             mid = str(m.get("id", ""))
             is_daily = m.get("repeat") == "daily"
             is_fired = m.get("status") == "fired"
+            done_today = is_daily and (m.get("last_fired_date") == today_str) and (not m.get("snooze_until"))
             card = tk.Frame(
                 self.list_frame,
                 bg=C.BG_CARD,
-                highlightbackground=C.AMBER if is_fired else C.BORDER,
+                highlightbackground=C.AMBER if is_fired else (C.ACCENT if done_today else C.BORDER),
                 highlightthickness=1,
                 padx=14,
                 pady=10,
@@ -630,6 +632,8 @@ class VoiceMemoManagerWindow:
                 time_badge += f"  ⏰推迟至 {str(m['snooze_until'])[11:16]}"
             if is_fired:
                 time_badge += "  🔔已提醒待确认"
+            elif done_today:
+                time_badge += "  ✅ 今日已打卡（明日照常）"
 
             tk.Label(
                 top,
@@ -675,18 +679,32 @@ class VoiceMemoManagerWindow:
                 cursor="hand2",
             ).pack(side=tk.LEFT, padx=(0, 8))
 
-            tk.Button(
-                actions,
-                text="✅ 今日已完成" if is_daily else "✅ 标为完成",
-                command=lambda i=mid: self._on_done(i),
-                font=F.SMALL,
-                fg="#041c13",
-                bg=C.ACCENT_BRIGHT,
-                relief="flat",
-                padx=10,
-                pady=3,
-                cursor="hand2",
-            ).pack(side=tk.LEFT, padx=(0, 8))
+            if done_today:
+                tk.Button(
+                    actions,
+                    text="✓ 今日已打卡（明日再响）",
+                    state=tk.DISABLED,
+                    font=F.SMALL,
+                    fg=C.ACCENT,
+                    disabledforeground=C.ACCENT,
+                    bg=C.BG_STEP_IDLE,
+                    relief="flat",
+                    padx=10,
+                    pady=3,
+                ).pack(side=tk.LEFT, padx=(0, 8))
+            else:
+                tk.Button(
+                    actions,
+                    text="✅ 今日已完成" if is_daily else "✅ 标为完成",
+                    command=lambda i=mid: self._on_done(i),
+                    font=F.SMALL,
+                    fg="#041c13",
+                    bg=C.ACCENT_BRIGHT,
+                    relief="flat",
+                    padx=10,
+                    pady=3,
+                    cursor="hand2",
+                ).pack(side=tk.LEFT, padx=(0, 8))
 
             tk.Button(
                 actions,
