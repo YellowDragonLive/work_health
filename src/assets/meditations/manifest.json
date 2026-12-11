@@ -8,7 +8,10 @@
       "filename": "track_e_cinematic_rain_cosmos_20m.mp3",
       "duration_sec": 1393.7,
       "clauses": 79,
-      "contexts": ["sleep", "manual"]
+      "contexts": [
+        "sleep",
+        "manual"
+      ]
     },
     {
       "id": "track_f_cinematic_rain_cosmos_b_22m",
@@ -17,7 +20,47 @@
       "filename": "track_f_cinematic_rain_cosmos_b_22m.mp3",
       "duration_sec": 1315.4,
       "clauses": 73,
-      "contexts": ["sleep", "manual"]
+      "contexts": [
+        "sleep",
+        "manual"
+      ]
+    },
+    {
+      "id": "track_g_bamboo_creek_nap_19m",
+      "name": "正午竹溪慢船 · 存档与神游（23m 大师v2防惊醒版）",
+      "mechanism": "archive_ritual_scenic_tracking_compact_shuffle_v2",
+      "filename": "track_g_bamboo_creek_nap_19m.mp3",
+      "duration_sec": 1409.9,
+      "clauses": 69,
+      "contexts": [
+        "nap",
+        "manual"
+      ]
+    },
+    {
+      "id": "track_h_sunset_river_rest_13m",
+      "name": "暮色山亭与落日江风 · 工后散热软着陆（13m α波版）",
+      "mechanism": "post_work_detachment_panoramic_alpha_reset",
+      "filename": "track_h_sunset_river_rest_13m.mp3",
+      "duration_sec": 893.2,
+      "clauses": 52,
+      "contexts": [
+        "rest",
+        "manual"
+      ]
+    },
+    {
+      "id": "track_i_predawn_return_sleep_20m",
+      "name": "破晓前山居 · 墨蓝晨雾与深眠回笼（20m 凌晨3-5点续睡版）",
+      "mechanism": "predawn_return_sleep_syntax_fade_usb_safe",
+      "filename": "track_i_predawn_return_sleep_20m.mp3",
+      "duration_sec": 1146.7,
+      "clauses": 56,
+      "contexts": [
+        "dawn",
+        "sleep",
+        "manual"
+      ]
     },
     {
       "id": "track_a_cosmic_dust",
@@ -26,7 +69,10 @@
       "filename": "track_a_cosmic_dust.mp3",
       "duration_sec": 286.5,
       "clauses": 20,
-      "contexts": ["nap", "manual"]
+      "contexts": [
+        "nap",
+        "manual"
+      ]
     },
     {
       "id": "track_b_mountain_sea",
@@ -35,7 +81,10 @@
       "filename": "track_b_mountain_sea.mp3",
       "duration_sec": 278.3,
       "clauses": 19,
-      "contexts": ["nap", "manual"]
+      "contexts": [
+        "nap",
+        "manual"
+      ]
     },
     {
       "id": "track_c_cognitive_shuffle",
@@ -44,7 +93,10 @@
       "filename": "track_c_cognitive_shuffle.mp3",
       "duration_sec": 318.5,
       "clauses": 24,
-      "contexts": ["nap", "manual"]
+      "contexts": [
+        "nap",
+        "manual"
+      ]
     },
     {
       "id": "track_d_minimal_handoff",
@@ -53,7 +105,10 @@
       "filename": "track_d_minimal_handoff.mp3",
       "duration_sec": 277.0,
       "clauses": 10,
-      "contexts": ["nap", "manual"]
+      "contexts": [
+        "nap",
+        "manual"
+      ]
     }
   ]
 }

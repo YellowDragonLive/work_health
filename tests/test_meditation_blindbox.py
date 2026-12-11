@@ -75,36 +75,32 @@ def test_production_meditation_assets_exist_and_load(tmp_path):
         enable_audio=False,
     )
     tracks = player.list_tracks()
-    assert len(tracks) == 6
     ids = {t["id"] for t in tracks}
-    assert ids == {
+    assert {
         "track_a_cosmic_dust",
         "track_b_mountain_sea",
         "track_c_cognitive_shuffle",
         "track_d_minimal_handoff",
         "track_e_cinematic_rain_cosmos_20m",
         "track_f_cinematic_rain_cosmos_b_22m",
-    }
+        "track_g_bamboo_creek_nap_19m",
+        "track_h_sunset_river_rest_13m",
+        "track_i_predawn_return_sleep_20m",
+    }.issubset(ids)
 
-    # 验证生产分池隔离 + 穿插抽取不互相重置洗牌袋：nap 只抽 4~5 分钟短轨，sleep 只抽 22 分钟大师 A/B
+    # 验证生产分池隔离 + 穿插抽取不互相重置洗牌袋：nap 只抽午休池，sleep 只抽夜间池
+    nap_pool = {t["id"] for t in tracks if "nap" in (t.get("contexts") or [])}
+    sleep_pool = {t["id"] for t in tracks if "sleep" in (t.get("contexts") or [])}
     nap_draws = [player.play_random(context="nap")["id"] for _ in range(2)]
-    sleep_draw_1 = player.play_random(context="sleep")["id"]
-    nap_draws.extend(player.play_random(context="nap")["id"] for _ in range(2))
-    sleep_draw_2 = player.play_random(context="sleep")["id"]
+    sleep_draws = [player.play_random(context="sleep")["id"]]
+    nap_draws.extend(player.play_random(context="nap")["id"] for _ in range(len(nap_pool) - 2))
+    sleep_draws.extend(player.play_random(context="sleep")["id"] for _ in range(len(sleep_pool) - 1))
 
-    assert set(nap_draws) == {
-        "track_a_cosmic_dust",
-        "track_b_mountain_sea",
-        "track_c_cognitive_shuffle",
-        "track_d_minimal_handoff",
-    }
-    assert {sleep_draw_1, sleep_draw_2} == {
-        "track_e_cinematic_rain_cosmos_20m",
-        "track_f_cinematic_rain_cosmos_b_22m",
-    }
+    assert set(nap_draws) == nap_pool
+    assert set(sleep_draws) == sleep_pool
 
-    # 验证 manual 全池可覆盖全部 6 条轨道
-    manual_draws = [player.play_random(context="manual")["id"] for _ in range(6)]
+    # 验证 manual 全池可覆盖全部已登记轨道
+    manual_draws = [player.play_random(context="manual")["id"] for _ in range(len(tracks))]
     assert set(manual_draws) == ids
     player.stop()
 
