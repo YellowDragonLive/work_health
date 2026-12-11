@@ -11,10 +11,11 @@ import winreg
 from logging.handlers import RotatingFileHandler
 from typing import Optional, Set
 
-from core.config import LOG_FILE, SINGLETON_HOST, SINGLETON_PORT, SRC_DIR
+from core.config import LOG_FILE, PROJECT_ROOT, SINGLETON_HOST, SINGLETON_PORT, SRC_DIR
 
 AUTOSTART_APP_NAME = "HealthAssistant"
 AUTOSTART_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+USER_ENV_KEY_PATH = r"Environment"
 WORK_HEALTH_ENV_PYTHONW = r"C:\Users\13410\.conda\envs\work_health\pythonw.exe"
 
 
@@ -205,6 +206,51 @@ def is_workstation_locked() -> bool:
         user32.CloseDesktop(hdesk)
         return False
     except Exception:
+        return False
+
+
+def ensure_riding_env_bridge(
+    project_root: str = PROJECT_ROOT,
+    src_dir: str = SRC_DIR,
+) -> bool:
+    """幂等注册用户级 WORK_HEALTH_ROOT / WORK_HEALTH_SRC，供现代 /riding 母舰自动挂载总台沙漏与收件箱。"""
+    norm_root = os.path.normpath(project_root)
+    norm_src = os.path.normpath(src_dir)
+    os.environ["WORK_HEALTH_ROOT"] = norm_root
+    os.environ["WORK_HEALTH_SRC"] = norm_src
+    if sys.platform != "win32":
+        return True
+    try:
+        key = winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, USER_ENV_KEY_PATH, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE
+        )
+        changed = False
+        try:
+            for env_name, target_val in (("WORK_HEALTH_ROOT", norm_root), ("WORK_HEALTH_SRC", norm_src)):
+                try:
+                    cur_val, _ = winreg.QueryValueEx(key, env_name)
+                except FileNotFoundError:
+                    cur_val = ""
+                if os.path.normcase(str(cur_val).strip()) != os.path.normcase(target_val):
+                    winreg.SetValueEx(key, env_name, 0, winreg.REG_SZ, target_val)
+                    changed = True
+        finally:
+            winreg.CloseKey(key)
+        if changed:
+            # 带 500ms 超时广播 WM_SETTINGCHANGE，通知新进程立即感知环境变量，防止卡死主线程
+            try:
+                HWND_BROADCAST = 0xFFFF
+                WM_SETTINGCHANGE = 0x001A
+                SMTO_ABORTIFHUNG = 0x0002
+                ctypes.windll.user32.SendMessageTimeoutW(
+                    HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", SMTO_ABORTIFHUNG, 500, None
+                )
+            except Exception as exc:
+                logging.debug("广播 WM_SETTINGCHANGE 失败: %s", exc)
+            logging.info("已自动桥接 /riding 用户级环境变量: WORK_HEALTH_ROOT=%s", norm_root)
+        return True
+    except OSError as exc:
+        logging.debug("注册 /riding 环境变量桥接失败: %s", exc)
         return False
 
 

@@ -22,7 +22,7 @@ from ui.review_inbox_window import (
     refresh_active_inbox_if_open,
 )
 
-XUNXIANG_DIR = r"C:\Users\13410\.gemini\config\skills\xunxiang"
+XUNXIANG_DIR = r"C:\Users\13410\.gemini\config\skills\riding"
 XUNXIANG_SCRIPTS = os.path.join(XUNXIANG_DIR, "scripts")
 
 
@@ -57,8 +57,17 @@ def test_render_review_workbench_security_and_malformed_input_resilience(tmp_pat
         },
         "assets": [{"tag": "文档", "name": "demo.md", "size": "2 KB", "path": str(tmp_path / "demo.md")}],
         "checklist": [{"id": "c1", "label": "全量单测", "detail": "全绿", "auto_passed": True}],
-        "xray_3lines": "单字符串也能优雅降级不按字符拆分",
+        "xray_3lines": "单字符串触发防橡皮图章门禁拦截",
     }
+    spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+    # 现代 /riding 门禁：不足 3 句 xray_3lines 必须返回退出码 2 拒绝渲染
+    assert render_mod.main(["--spec", str(spec_path), "--out", str(out_html)]) == 2
+
+    spec["xray_3lines"] = [
+        "动了哪块：验收台安全渲染与防橡皮图章门禁",
+        "为什么这么动：防止空壳交卷与 XSS/UNC 泄漏",
+        "以后坏了看哪：查看 render_review_workbench.py 退出码与输出 HTML",
+    ]
     spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
     assert render_mod.main(["--spec", str(spec_path), "--out", str(out_html)]) == 0
     content = out_html.read_text(encoding="utf-8")
@@ -69,7 +78,7 @@ def test_render_review_workbench_security_and_malformed_input_resilience(tmp_pat
     assert "data:image/svg+xml" not in content
     assert "javascript:alert(1)" not in content
     assert "\\u003c/script\\u003e" in content
-    assert "<div class='xray-card'>单字符串也能优雅降级不按字符拆分</div>" in content
+    assert "动了哪块：验收台安全渲染与防橡皮图章门禁" in content
     # 非法 JSON 文件返回退出码 2 而非 traceback
     assert render_mod.main(["--spec", str(tmp_path / "missing.json"), "--out", str(out_html)]) == 2
 
@@ -259,13 +268,16 @@ def test_work_health_app_tray_menu_syncs_on_external_cli_change(tmp_path):
 
 
 def test_xunxiang_timer_arm_cancel_non_utf8_and_skill_cli_contract(tmp_path):
+    from core.config import PROJECT_ROOT, SRC_DIR
+
     timer_cli = os.path.join(XUNXIANG_SCRIPTS, "xunxiang_timer.py")
     memo_file = str(tmp_path / "voice_memos.json")
+    bridge_env = {**os.environ, "WORK_HEALTH_ROOT": PROJECT_ROOT, "WORK_HEALTH_SRC": SRC_DIR}
 
     # 1. 子仓 A 首次接入总台 10m 单例沙漏
     proc_arm1 = subprocess.run(
         [sys.executable, "-X", "utf8=0", timer_cli, "--file", memo_file, "arm", "--topic", "子仓A"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, env=bridge_env,
     )
     assert proc_arm1.returncode == 0
     res1 = json.loads(proc_arm1.stdout)
@@ -277,7 +289,7 @@ def test_xunxiang_timer_arm_cancel_non_utf8_and_skill_cli_contract(tmp_path):
     # 2. 子仓 B 紧接着接入 -> 必须复用原单例，绝不新建第二条闹钟、绝不篡改原到期时间
     proc_arm2 = subprocess.run(
         [sys.executable, "-X", "utf8=0", timer_cli, "--file", memo_file, "arm", "--minutes", "5", "--topic", "子仓B"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, env=bridge_env,
     )
     assert proc_arm2.returncode == 0
     res2 = json.loads(proc_arm2.stdout)
@@ -296,7 +308,7 @@ def test_xunxiang_timer_arm_cancel_non_utf8_and_skill_cli_contract(tmp_path):
     # 3. --force-reset 可显式重置总台沙漏
     proc_reset = subprocess.run(
         [sys.executable, "-X", "utf8=0", timer_cli, "--file", memo_file, "arm", "--force-reset", "--topic", "   "],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, env=bridge_env,
     )
     assert proc_reset.returncode == 0
     res3 = json.loads(proc_reset.stdout)
@@ -306,7 +318,7 @@ def test_xunxiang_timer_arm_cancel_non_utf8_and_skill_cli_contract(tmp_path):
     # 4. 无参数 cancel 默认销账总台唯一沙漏；重复销账幂等返回 0；未知非单例 ID 返回 1
     proc_cancel = subprocess.run(
         [sys.executable, "-X", "utf8=0", timer_cli, "--file", memo_file, "cancel"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, env=bridge_env,
     )
     assert proc_cancel.returncode == 0
     assert json.loads(proc_cancel.stdout)["deleted"] is True
@@ -314,20 +326,22 @@ def test_xunxiang_timer_arm_cancel_non_utf8_and_skill_cli_contract(tmp_path):
 
     proc_cancel_again = subprocess.run(
         [sys.executable, "-X", "utf8=0", timer_cli, "--file", memo_file, "cancel"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, env=bridge_env,
     )
     assert proc_cancel_again.returncode == 0
     assert json.loads(proc_cancel_again.stdout)["already_absent"] is True
 
     proc_cancel_unknown = subprocess.run(
         [sys.executable, "-X", "utf8=0", timer_cli, "--file", memo_file, "cancel", "memo_unknown_999"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, env=bridge_env,
     )
     assert proc_cancel_unknown.returncode == 1
 
-    # 5. 校验 SKILL.md 交卷指令与总台 10m 单例契约一致
+    # 5. 校验现代 riding v1.6 SKILL.md 与 runtime_bridges.py 交卷及总台 10m 单例契约一致
     skill_text = open(os.path.join(XUNXIANG_DIR, "SKILL.md"), encoding="utf-8").read()
     assert "finish --job-id" in skill_text
-    assert XUNXIANG_MASTER_TIMER_ID in skill_text
-    assert "--minutes 10" in skill_text
-    assert "📂 打开实物/战报" in skill_text
+    assert "riding_preflight.py" in skill_text
+    assert "RHYTHM_POLICY" in skill_text
+    assert "INTENT_MAP" in skill_text
+    bridge_text = open(os.path.join(XUNXIANG_SCRIPTS, "preflight_engine", "runtime_bridges.py"), encoding="utf-8").read()
+    assert XUNXIANG_MASTER_TIMER_ID in bridge_text or "XUNXIANG_MASTER_TIMER_ID" in bridge_text

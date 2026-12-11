@@ -184,7 +184,7 @@ def test_artifact_open_security_guard_blocks_executables_and_unc(tmp_path):
 def test_review_inbox_ui_and_nightwatch_job_cli_non_utf8(tmp_path):
     """验证待确认收件箱 UI 生命周期 + 跨仓 CLI nightwatch_job.py 在非 UTF-8 环境下零崩溃。"""
     jobs_file = str(tmp_path / "agent_jobs.json")
-    cli = r"C:\Users\13410\.gemini\config\skills\nightwatch\scripts\nightwatch_job.py"
+    cli = r"C:\Users\13410\.gemini\config\skills\riding\scripts\nightwatch_job.py"
     if os.path.exists(cli):
         r1 = subprocess.run(
             [

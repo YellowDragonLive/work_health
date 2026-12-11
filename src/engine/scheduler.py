@@ -746,19 +746,24 @@ class HealthScheduler:
         return self._cached_memos_active
 
     @staticmethod
-    def _launch_safe_power_off(mode: str, delay_sec: int = 90, idle_guard_sec: float = 120.0) -> bool:
-        """统一调用经独立安全审计的守夜人五重门禁电源脚本（--detach 非阻塞）。"""
-        script_path = os.path.join(
-            os.path.expanduser("~"),
-            ".gemini",
-            "config",
-            "skills",
-            "nightwatch",
-            "scripts",
-            "safe_power_off.py",
+    def _resolve_safe_power_script(home_dir: Optional[str] = None) -> Optional[str]:
+        """优先定位现代 /riding 五重门禁安全电源脚本，并保留旧 nightwatch 路径作为平滑兜底。"""
+        base = home_dir or os.path.expanduser("~")
+        candidates = (
+            os.path.join(base, ".gemini", "config", "skills", "riding", "scripts", "safe_power_off.py"),
+            os.path.join(base, ".gemini", "config", "skills", "nightwatch", "scripts", "safe_power_off.py"),
         )
-        if not os.path.exists(script_path):
-            logging.error("未找到安全电源脚本，取消电源动作: %s", script_path)
+        for cand in candidates:
+            if os.path.isfile(cand):
+                return cand
+        return None
+
+    @staticmethod
+    def _launch_safe_power_off(mode: str, delay_sec: int = 90, idle_guard_sec: float = 120.0) -> bool:
+        """统一调用经独立安全审计的 /riding 五重门禁电源脚本（--detach 非阻塞）。"""
+        script_path = HealthScheduler._resolve_safe_power_script()
+        if not script_path:
+            logging.error("未找到 /riding 安全电源脚本，取消电源动作")
             return False
         python_exe = sys.executable
         if python_exe.lower().endswith("pythonw.exe"):

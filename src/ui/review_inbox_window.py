@@ -1,4 +1,4 @@
-"""守夜人&驯象人工单中心：待人类确认收件箱 + 60s 电源倒计时取消条。"""
+"""骑象人（/riding）工单中心：待人类确认收件箱 + 60s 电源倒计时取消条。"""
 
 import os
 import subprocess
@@ -130,7 +130,7 @@ def show_power_countdown_toast(
     voice: VoiceAnnouncer,
     on_confirm_power: Callable[[str], None],
 ) -> None:
-    """全部守夜人交卷且主人在电脑前时弹出的 60s 可视化倒计时取消条。"""
+    """全部骑象任务交卷且主人在电脑前时弹出的 60s 可视化倒计时取消条。"""
     dismiss_all_toasts()
 
     voice.speak(NIGHTWATCH_POWER_VOICE_SCRIPT, rate_override=-1)
@@ -154,7 +154,7 @@ def show_power_countdown_toast(
 
     lbl_title = tk.Label(
         inner,
-        text=f"🦉 全部守夜人已交卷 · {remain[0]} 秒后安全进入「{mode_label}」",
+        text=f"🏇 全部骑象任务已交卷 · {remain[0]} 秒后安全进入「{mode_label}」",
         font=F.H3,
         fg=C.AMBER,
         bg=C.BG_CARD,
@@ -165,7 +165,7 @@ def show_power_countdown_toast(
     tk.Label(
         inner,
         text=(
-            f"已归档至待确认收件箱：{job_desc or '本批守夜人任务'}（共 {len(jobs)} 项）。\n"
+            f"已归档至待确认收件箱：{job_desc or '本批骑象任务'}（共 {len(jobs)} 项）。\n"
             "若你正在使用电脑，请点击下方按钮取消；否则倒计时后将经五重门禁自动休息。"
         ),
         font=F.BODY,
@@ -206,14 +206,14 @@ def show_power_countdown_toast(
             dismiss_toast("power_toast", expected_win=toast)
             on_confirm_power(mode)
             return
-        lbl_title.configure(text=f"🦉 全部守夜人已交卷 · {remain[0]} 秒后安全进入「{mode_label}」")
+        lbl_title.configure(text=f"🏇 全部骑象任务已交卷 · {remain[0]} 秒后安全进入「{mode_label}」")
         track_toast_job("power_toast", toast.after(1000, _tick))
 
     track_toast_job("power_toast", toast.after(1000, _tick))
 
 
 class ReviewInboxWindow:
-    """守夜人跨项目工单中心（查看进行中 Agent + 一键打开实物对比图并确认销账）。"""
+    """骑象人（/riding）跨项目工单中心（查看进行中 Agent + 一键打开骑象验收台并确认销账）。"""
 
     def __init__(
         self,
@@ -245,7 +245,7 @@ class ReviewInboxWindow:
 
     def show(self) -> None:
         self.win = tk.Toplevel(self.parent)
-        self.win.title("🦉 守夜人工单中心 · Agent 运行态与待人类确认收件箱")
+        self.win.title("🏇 骑象人工单中心 · Agent 运行态与待人类确认收件箱")
         self.win.configure(bg=C.BG_ROOT)
         w, h = 820, 620
         sw = self.win.winfo_screenwidth()
@@ -295,7 +295,7 @@ class ReviewInboxWindow:
         parked_part = f"   ·   🧊 暂存 ({len(parked)})" if parked else ""
         tk.Label(
             hdr,
-            text=f"📥 待人类确认 ({len(pending)}){parked_part}   ·   🦉 运行中 ({len(running)})",
+            text=f"📥 待人类确认 ({len(pending)}){parked_part}   ·   🏇 运行中 ({len(running)})",
             font=F.H2,
             fg=C.ACCENT_BRIGHT if pending else C.FG_MAIN,
             bg=C.BG_ROOT,
@@ -349,7 +349,7 @@ class ReviewInboxWindow:
             else:
                 tk.Button(
                     hdr,
-                    text=f"🐘 开启 {XUNXIANG_MASTER_MINUTES}m 总台沙漏",
+                    text=f"🏇 开启 {XUNXIANG_MASTER_MINUTES}m 总台沙漏",
                     command=self._arm_master_timer,
                     font=F.SMALL,
                     fg=C.AMBER,
@@ -362,7 +362,7 @@ class ReviewInboxWindow:
 
         self.lbl_toast = tk.Label(
             self.body_frame,
-            text="总台统一执掌 10 分钟批阅/发包沙漏（各子仓 5 分钟快聊封单不乱挂重复闹钟）；夜班守夜人清零后统一门禁休眠。",
+            text="总台统一执掌 10 分钟骑象批阅/发包沙漏（各子仓 5 分钟快聊封单不乱挂重复闹钟）；夜间队列清零后统一门禁休眠。",
             font=F.SMALL,
             fg=C.FG_MUTED,
             bg=C.BG_ROOT,
@@ -487,7 +487,7 @@ class ReviewInboxWindow:
         try:
             entry, newly_armed = self.memo_repo.arm_singleton_memo(
                 memo_id=XUNXIANG_MASTER_TIMER_ID,
-                title=f"🐘 总台 {XUNXIANG_MASTER_MINUTES}m 批阅与发包收束",
+                title=f"🏇 总台 {XUNXIANG_MASTER_MINUTES}m 骑象发包沙漏",
                 minutes=XUNXIANG_MASTER_MINUTES,
                 speak_text=XUNXIANG_MASTER_VOICE_SCRIPT,
                 skip_if_active=True,
@@ -501,7 +501,7 @@ class ReviewInboxWindow:
         if self.lbl_toast and self.lbl_toast.winfo_exists():
             trig = entry.get("effective_trigger_at") or entry.get("trigger_at", "")
             msg = (
-                f"🐘 总台 {XUNXIANG_MASTER_MINUTES} 分钟沙漏已启动（至 {trig}），各子仓请 5 分钟内聊完封单！"
+                f"🏇 总台 {XUNXIANG_MASTER_MINUTES} 分钟骑象沙漏已启动（至 {trig}），各子仓请 5 分钟内聊完封单！"
                 if newly_armed
                 else f"⏳ 已同步接入进行中的总台 {XUNXIANG_MASTER_MINUTES}m 沙漏（至 {trig}，未重置延长时间）。"
             )

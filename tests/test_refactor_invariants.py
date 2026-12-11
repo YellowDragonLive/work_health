@@ -114,3 +114,128 @@ def test_voice_scripts_and_10min_physiology_safety():
         assert "30" in step["voice"] or "三十秒" in step["voice"]
         assert "100" not in step["voice"]
     assert "攒了一小时" not in by_id["thoracic_pump_relief"]["steps"][0]["voice"]
+
+
+def test_scheduler_resolves_riding_safe_power_script_with_legacy_fallback(tmp_path):
+    """验证现代 /riding 五重门禁电源脚本优先命中，缺失时平滑回退旧 nightwatch 路径。"""
+    from engine.scheduler import HealthScheduler
+
+    # 1. 两者都不存在 -> 返回 None
+    assert HealthScheduler._resolve_safe_power_script(home_dir=str(tmp_path)) is None
+
+    # 2. 仅有旧 nightwatch 路径 -> 平滑兜底返回旧路径
+    legacy = tmp_path / ".gemini" / "config" / "skills" / "nightwatch" / "scripts" / "safe_power_off.py"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("# legacy", encoding="utf-8")
+    assert HealthScheduler._resolve_safe_power_script(home_dir=str(tmp_path)) == str(legacy)
+
+    # 3. 现代 /riding 路径就位 -> 严格优先命中 riding/scripts/safe_power_off.py
+    modern = tmp_path / ".gemini" / "config" / "skills" / "riding" / "scripts" / "safe_power_off.py"
+    modern.parent.mkdir(parents=True, exist_ok=True)
+    modern.write_text("# modern riding", encoding="utf-8")
+    assert HealthScheduler._resolve_safe_power_script(home_dir=str(tmp_path)) == str(modern)
+
+
+def test_riding_preflight_mounts_work_health_via_env_bridge(tmp_path):
+    """验证设置 WORK_HEALTH_ROOT / WORK_HEALTH_SRC 后，现代 /riding preflight 能正常挂载总台沙漏与作息配置。"""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    preflight = r"C:\Users\13410\.gemini\config\skills\riding\scripts\riding_preflight.py"
+    if not os.path.exists(preflight):
+        pytest.skip("未安装全局 /riding 技能，跳过跨技能契约测试")
+
+    from core.config import PROJECT_ROOT, SRC_DIR
+
+    memo_file = tmp_path / "voice_memos.json"
+    jobs_file = tmp_path / "agent_jobs.json"
+    env = {
+        **os.environ,
+        "WORK_HEALTH_ROOT": PROJECT_ROOT,
+        "WORK_HEALTH_SRC": SRC_DIR,
+    }
+    res = subprocess.run(
+        [
+            sys.executable,
+            preflight,
+            "--file",
+            str(memo_file),
+            "--jobs-file",
+            str(jobs_file),
+            "--now",
+            "2026-12-11T10:30:00",
+            "preflight",
+            "--topic",
+            "契约自测",
+            "--no-graph-sync",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=True,
+    )
+    data = json.loads(res.stdout)
+    assert data["ok"] is True
+    assert data["effective_policy"]["profile"] == "desktop_circadian"
+    assert data["timer"]["ok"] is True
+    assert data["timer"]["armed"] is True
+
+
+def test_ensure_riding_env_bridge_idempotent_and_broadcasts_on_change(monkeypatch, tmp_path):
+    """验证 ensure_riding_env_bridge 首次写入触发注册表与广播，二次幂等零写入零广播，异常优雅返回 False。"""
+    from core import runtime
+
+    store = {}
+    writes = []
+    broadcasts = []
+
+    class _FakeWinreg:
+        HKEY_CURRENT_USER = 1
+        KEY_READ = 2
+        KEY_SET_VALUE = 4
+        REG_SZ = 1
+
+        def CreateKeyEx(self, _root, _path, _res, _access):
+            return object()
+
+        def QueryValueEx(self, _key, name):
+            if name not in store:
+                raise FileNotFoundError(name)
+            return (store[name], self.REG_SZ)
+
+        def SetValueEx(self, _key, name, _res, _typ, val):
+            store[name] = val
+            writes.append((name, val))
+
+        def CloseKey(self, _key):
+            return None
+
+    class _FakeUser32:
+        def SendMessageTimeoutW(self, *args):
+            broadcasts.append(args)
+            return 1
+
+    class _FakeWindll:
+        user32 = _FakeUser32()
+
+    monkeypatch.setattr(runtime, "winreg", _FakeWinreg())
+    monkeypatch.setattr(runtime.ctypes, "windll", _FakeWindll(), raising=False)
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+
+    root_p = str(tmp_path / "wh")
+    src_p = str(tmp_path / "wh" / "src")
+    assert runtime.ensure_riding_env_bridge(project_root=root_p, src_dir=src_p) is True
+    assert len(writes) == 2
+    assert len(broadcasts) == 1
+
+    # 二次调用路径未变 -> 零写入、零广播
+    assert runtime.ensure_riding_env_bridge(project_root=root_p, src_dir=src_p) is True
+    assert len(writes) == 2
+    assert len(broadcasts) == 1
+
+

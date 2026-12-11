@@ -27,6 +27,7 @@ from core.media import BgmPlayer, VoiceAnnouncer
 from core.meditation_player import MeditationBlindBoxPlayer
 from core.runtime import (
     acquire_singleton_socket,
+    ensure_riding_env_bridge,
     hide_console_if_needed,
     is_autostart_enabled,
     set_autostart,
@@ -157,7 +158,7 @@ class WorkHealthApp:
             if jobs_pending > 0:
                 job_suffix += f" | 📥待确认{jobs_pending}"
             if jobs_running > 0:
-                job_suffix += f" | 🦉跑{jobs_running}"
+                job_suffix += f" | 🏇跑{jobs_running}"
             return f"{eeg_prefix}{prefix} | 今日 {snap['stretch_done']}/{snap['stretch_target']} | 🌙{snap['target_bedtime']}锁屏{job_suffix}"
         except Exception:
             logging.debug("托盘状态栏格式化异常", exc_info=True)
@@ -171,7 +172,7 @@ class WorkHealthApp:
             if pending > 0:
                 return f"📥 待人类确认收件箱 ({pending} 项待拍板)"
             if running > 0:
-                return f"🦉 守夜人工单中心 ({running} 项运行中)"
+                return f"🏇 骑象人工单中心 ({running} 项运行中)"
             return "📥 待人类确认收件箱 (空)"
         except Exception:
             return "📥 待人类确认收件箱"
@@ -278,7 +279,7 @@ class WorkHealthApp:
         try:
             self.scheduler.memo_repo.arm_singleton_memo(
                 memo_id=XUNXIANG_MASTER_TIMER_ID,
-                title=f"🐘 总台 {XUNXIANG_MASTER_MINUTES}m 批阅与发包收束",
+                title=f"🏇 总台 {XUNXIANG_MASTER_MINUTES}m 骑象发包沙漏",
                 minutes=XUNXIANG_MASTER_MINUTES,
                 speak_text=XUNXIANG_MASTER_VOICE_SCRIPT,
                 skip_if_active=skip_if_active,
@@ -287,7 +288,7 @@ class WorkHealthApp:
             self._refresh_tray_menu()
             return True
         except Exception:
-            logging.error("启动总台 10m 驯象人沙漏失败", exc_info=True)
+            logging.error("启动总台 10m 骑象发包沙漏失败", exc_info=True)
             return False
 
     def _toggle_xunxiang_master_timer(self, _icon: Any = None, _item: Any = None) -> None:
@@ -295,7 +296,7 @@ class WorkHealthApp:
             try:
                 deleted = self.scheduler.memo_repo.delete_memo(XUNXIANG_MASTER_TIMER_ID)
             except Exception:
-                logging.error("销账总台 10m 驯象人沙漏失败", exc_info=True)
+                logging.error("销账总台 10m 骑象发包沙漏失败", exc_info=True)
                 return
             self._invalidate_master_timer_cache()
             self.enqueue_ui_event("REFRESH_INBOX", {})
@@ -311,7 +312,7 @@ class WorkHealthApp:
         if active is not None:
             hhmm = str(active.get("effective_trigger_at") or active.get("trigger_at", ""))[-5:]
             return f"⏳ 结束总台 {XUNXIANG_MASTER_MINUTES}m 批阅沙漏 (至 {hhmm})"
-        return f"🐘 开启总台 {XUNXIANG_MASTER_MINUTES}m 批阅发包沙漏"
+        return f"🏇 开启总台 {XUNXIANG_MASTER_MINUTES}m 骑象发包沙漏"
 
     def _format_memo_menu_label(self, _item: Any = None) -> str:
         try:
@@ -766,6 +767,7 @@ class WorkHealthApp:
 
 def main() -> None:
     setup_logging()
+    ensure_riding_env_bridge()
     hide_console_if_needed()
 
     singleton_sock = acquire_singleton_socket()
